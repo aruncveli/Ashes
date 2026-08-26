@@ -14,6 +14,8 @@ See LICENSE file in root folder
 
 #include "ashesgl_api.hpp"
 
+#include <cstring>
+
 #include <algorithm>
 #include <cstring>
 #include <map>
@@ -87,8 +89,10 @@ namespace ashes::gl
 		m_data.resize( allocateInfo.allocationSize + mem::ControlValueCount );
 		mem::initControlValue( m_data );
 		// Create the buffer effectively owning the data
+		// Use GL_SHADER_STORAGE_BUFFER as creation target so NVIDIA 390 allows
+		// later glBindBufferRange with SSBO target (driver quirk).
 		auto context = get( m_device )->getContext();
-		m_internal = context->createBuffer( GL_BUFFER_TARGET_COPY_WRITE
+		m_internal = context->createBuffer( GL_BUFFER_TARGET_SHADER_STORAGE
 			, GLsizeiptr( m_allocateInfo.allocationSize )
 			, getBufferDataUsageFlags( m_flags ) );
 		registerObject( m_device, *this );
@@ -132,10 +136,12 @@ namespace ashes::gl
 			if ( auto const & binding = *it->second;
 				!m_data.empty() && binding.isMapped() )
 			{
-				auto context = get( m_device )->getContext();
-				binding.upload( context
-					, m_data
-					, BindingRange{ 0u, m_data.size() } );
+				// DISABLED: Don't upload image data at bind time.
+				// The texture will be populated via CopyBufferToImage commands.
+				// Uploading here writes stale/pre-rendered atlas content that
+				// confuses the glyph-to-position mapping.
+				// auto context = get( m_device )->getContext();
+				// binding.upload( context, m_data, BindingRange{ 0u, m_data.size() } );
 			}
 
 			result = VK_SUCCESS;
@@ -248,44 +254,30 @@ namespace ashes::gl
 		, BindingRange const & range )const noexcept
 	{
 		assert( !m_data.empty() );
+
 		glLogCall( context
 			, glBindBuffer
 			, GL_BUFFER_TARGET_COPY_WRITE
 			, getInternal() );
-		auto result = glLogNonVoidCall( context
-			, glMapBufferRange
+
+		glLogCall( context
+			, glBufferSubData
 			, GL_BUFFER_TARGET_COPY_WRITE
 			, GLintptr( range.getOffset() )
-			, GLsizei( range.getSize() )
-			, GL_MEMORY_MAP_WRITE_BIT );
+			, GLsizeiptr( range.getSize() )
+			, m_data.data() + range.getOffset() );
 
-		if ( result )
-		{
-			std::memcpy( result, m_data.data() + range.getOffset(), range.getSize() );
-			glLogCall( context
-				, glUnmapBuffer
-				, GL_BUFFER_TARGET_COPY_WRITE );
-		}
+		// DISABLED: ImageMemoryBinding::upload() overwrites the atlas texture
+		// with potentially stale m_data content, causing glyph coordinate mismatch.
+		// Atlas texture content is populated ONLY via CopyBufferToImage commands.
+		// for ( auto const & [_, binding] : m_bindings )
+		// {
+		//     binding->upload( context, m_data, range );
+		// }
 
 		glLogCall( context
 			, glBindBuffer
 			, GL_BUFFER_TARGET_COPY_WRITE
-			, 0u );
-		glLogCall( context
-			, glBindBuffer
-			, GL_BUFFER_TARGET_PIXEL_UNPACK
-			, getInternal() );
-
-		for ( auto const & [_, binding] : m_bindings )
-		{
-			binding->upload( context
-				, m_data
-				, range );
-		}
-
-		glLogCall( context
-			, glBindBuffer
-			, GL_BUFFER_TARGET_PIXEL_UNPACK
 			, 0u );
 	}
 

@@ -16,7 +16,7 @@ namespace ashes::gl
 		if ( stack.hasCurrentFramebuffer() )
 		{
 			list.push_back( makeCmd< OpType::eBindFramebuffer >( GL_FRAMEBUFFER
-				, nullptr ) );
+				, VkFramebuffer( nullptr ) ) );
 			stack.setCurrentFramebuffer( nullptr );
 		}
 	}

@@ -61,9 +61,9 @@ namespace ashes::gl
 				return VK_TIMEOUT;
 			}
 
-			if ( forceWait )
+			if ( forceWait && timeout > 0u && timeout < 1000000000ull )
 			{
-				std::this_thread::sleep_for( std::chrono::milliseconds( timeout ) );
+				std::this_thread::sleep_for( std::chrono::nanoseconds( timeout ) );
 			}
 
 			return VK_TIMEOUT;
@@ -86,9 +86,12 @@ namespace ashes::gl
 
 	void Fence::reset( ContextLock const & context )
 	{
-		glLogCall( context
-			, glDeleteSync
-			, m_fence );
+		if ( m_fence )
+		{
+			glLogCall( context
+				, glDeleteSync
+				, m_fence );
+		}
 		m_fence = nullptr;
 		m_signaled = false;
 	}

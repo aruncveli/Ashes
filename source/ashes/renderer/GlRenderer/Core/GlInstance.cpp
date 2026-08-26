@@ -13,6 +13,10 @@
 #include <iostream>
 #include <sstream>
 
+#if __linux__
+#	include <X11/Xlib.h>
+#endif
+
 #include "ashesgl_api.hpp"
 
 namespace ashes::gl
@@ -236,9 +240,25 @@ namespace ashes::gl
 
 		else if ( glSurface->isXcb() )
 		{
-			result = Context::create( get( this )
-				, glSurface->getXcbCreateInfo()
-				, nullptr );
+			try
+			{
+				result = Context::create( get( this )
+					, glSurface->getXcbCreateInfo()
+					, nullptr );
+			}
+			catch ( ashes::BaseException & )
+			{
+				// XCB context (EGL) failed — fall back to X11/GLX
+				// Use zeditor's actual XCB window via Xlib (same Window ID)
+				auto xcbInfo = glSurface->getXcbCreateInfo();
+				VkXlibSurfaceCreateInfoKHR xlibInfo{};
+				xlibInfo.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
+				xlibInfo.dpy = XOpenDisplay( nullptr );
+				xlibInfo.window = static_cast< Window >( xcbInfo.window );
+				result = Context::create( get( this )
+					, xlibInfo
+					, &getCurrentContext() );
+			}
 		}
 		else if ( glSurface->isXlib() )
 		{
@@ -632,5 +652,10 @@ namespace ashes::gl
 				, glEnable
 				, GL_DEBUG_OUTPUT_SYNC );
 		}
+	}
+
+	VkXlibSurfaceCreateInfoKHR Instance::getRenderWindowCreateInfo()const
+	{
+		return m_window->getCreateInfo();
 	}
 }

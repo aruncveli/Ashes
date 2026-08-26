@@ -20,6 +20,8 @@ See LICENSE file in root folder
 #include <cstring>
 #include <cstdio>
 
+extern "C" int g_frameDrawCount;
+
 namespace ashes::gl
 {
 	namespace ctxt
@@ -137,6 +139,49 @@ namespace ashes::gl
 			if ( XGetWindowAttributes( m_display, m_window, &attribs ) )
 			{
 				 m_screenIndex = XScreenNumberOfScreen( attribs.screen );
+
+				// Try to find FBConfig matching the window's visual
+				XVisualInfo viTemplate;
+				viTemplate.visualid = XVisualIDFromVisual( attribs.visual );
+				viTemplate.screen = m_screenIndex;
+				int nitems = 0;
+				auto matchedVi = XGetVisualInfo( m_display
+					, VisualIDMask | VisualScreenMask
+					, &viTemplate
+					, &nitems );
+
+				if ( matchedVi && nitems > 0 )
+				{
+					m_visualInfo = matchedVi;
+					std::cerr << "[Ashes] X11Context: matched window visual 0x"
+						<< std::hex << m_visualInfo->visualid << std::dec
+						<< " depth=" << m_visualInfo->depth << std::endl;
+					// Find FBConfig for this visual
+					int fbcount = 0;
+					auto fbConfigs = glXGetFBConfigs( m_display, m_screenIndex, &fbcount );
+					bool found = false;
+					for ( int i = 0; i < fbcount; ++i )
+					{
+						auto vi = glXGetVisualFromFBConfig( m_display, fbConfigs[i] );
+						if ( vi && vi->visualid == m_visualInfo->visualid )
+						{
+							m_fbConfig = fbConfigs[i];
+							found = true;
+							XFree( vi );
+							break;
+						}
+						if ( vi ) XFree( vi );
+					}
+					std::cerr << "[Ashes] X11Context: fbConfig "
+						<< (found ? "FOUND" : "NOT FOUND")
+						<< " (searched " << fbcount << " configs)" << std::endl;
+					XFree( fbConfigs );
+				}
+				else
+				{
+					std::cerr << "[Ashes] X11Context: could NOT match window visual (nitems="
+						<< nitems << ")" << std::endl;
+				}
 			}
 			else
 			{
@@ -169,7 +214,11 @@ namespace ashes::gl
 		};
 
 		attribList.push_back( 0 );
-		m_visualInfo = ctxt::createVisualInfoWithFBConfig( m_display, attribList, m_screenIndex, m_fbConfig );
+
+		if ( !m_visualInfo )
+		{
+			m_visualInfo = ctxt::createVisualInfoWithFBConfig( m_display, attribList, m_screenIndex, m_fbConfig );
+		}
 
 		if ( !m_visualInfo )
 		{
@@ -217,7 +266,15 @@ namespace ashes::gl
 
 	void X11Context::enable()const
 	{
-		glXMakeCurrent( m_display, m_window, m_glxContext );
+		auto result = glXMakeCurrent( m_display, m_window, m_glxContext );
+		static bool first = true;
+		if ( first )
+		{
+			first = false;
+			std::cerr << "[Ashes] glXMakeCurrent(display=" << m_display
+				<< " window=0x" << std::hex << m_window << std::dec
+				<< " ctx=" << m_glxContext << ") = " << result << std::endl;
+		}
 	}
 
 	void X11Context::disable()const noexcept
@@ -227,6 +284,16 @@ namespace ashes::gl
 
 	void X11Context::swapBuffers()const
 	{
+		static int swapCount = 0;
+		++swapCount;
+
+		// Import the per-frame draw counter from GlCommandBase.cpp
+		if ( swapCount > 3 && swapCount <= 200 )
+		{
+			std::cerr << "[Ashes] frame #" << swapCount << " draws=" << g_frameDrawCount << std::endl;
+		}
+		g_frameDrawCount = 0;
+
 		glXSwapBuffers( m_display, m_window );
 	}
 

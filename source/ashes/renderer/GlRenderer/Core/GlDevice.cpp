@@ -323,6 +323,24 @@ namespace ashes::gl
 		}
 	}
 
+	void Device::ensureBlitFbos()
+	{
+		if ( !m_blitFbos[0] )
+		{
+			allocate( m_blitFbos[0]
+				, getAllocationCallbacks()
+				, get( this )
+				, GL_INVALID_INDEX );
+		}
+		if ( !m_blitFbos[1] )
+		{
+			allocate( m_blitFbos[1]
+				, getAllocationCallbacks()
+				, get( this )
+				, GL_INVALID_INDEX );
+		}
+	}
+
 	bool Device::hasExtension( std::string_view extension )const
 	{
 		std::string strExt{ extension };
@@ -557,12 +575,29 @@ namespace ashes::gl
 		{
 			doCleanupContextDependent();
 
-			if ( !m_ownContext )
+			if ( !m_ownContext && !m_currentContext )
 			{
 				m_ownContext = Context::create( m_instance
 					, surface );
 				m_currentContext = m_ownContext.get();
 				get( m_instance )->registerContext( *m_ownContext );
+			}
+			else if ( !m_ownContext )
+			{
+				// Switch to the surface context (which is shared with the init context)
+				// so that all subsequent GL objects are created on the rendering context.
+				auto * surfCtx = get( m_instance )->getSurfaceContext();
+				if ( surfCtx && surfCtx != m_currentContext )
+				{
+					std::cerr << "[Ashes] Device::link: switching context from "
+						<< m_currentContext << " to " << surfCtx << std::endl;
+					m_currentContext = surfCtx;
+				}
+				else
+				{
+					std::cerr << "[Ashes] Device::link: NOT switching (surfCtx="
+						<< surfCtx << " current=" << m_currentContext << ")" << std::endl;
+				}
 			}
 
 			doInitialiseContextDependent();

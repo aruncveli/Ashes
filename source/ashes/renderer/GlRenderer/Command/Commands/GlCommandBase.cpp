@@ -6,12 +6,22 @@ See LICENSE file in root folder.
 
 #include "Core/GlContextLock.hpp"
 #include "Miscellaneous/GlDeviceMemory.hpp"
+#include "Core/GlDevice.hpp"
 #include "RenderPass/GlFrameBuffer.hpp"
 
 #include "ashesgl_api.hpp"
 
 #include <cstring>
 #include <algorithm>
+#include <iostream>
+
+extern "C" unsigned char glIsEnabled( unsigned int cap );
+extern "C" unsigned int glGetError( void );
+extern "C" void glGetIntegerv( unsigned int pname, int* data );
+extern "C" int glGetUniformLocation( unsigned int program, const char* name );
+extern "C" void glUniform1i( int location, int v0 );
+extern "C" int g_frameDrawCount;
+int g_frameDrawCount = 0;
 
 using ashes::operator==;
 using ashes::operator!=;
@@ -110,6 +120,7 @@ namespace ashes::gl
 			, cmd.name
 			, GLintptr( cmd.offset )
 			, GLsizeiptr( cmd.range ) );
+
 	}
 
 	void apply( ContextLock const & context
@@ -140,35 +151,41 @@ namespace ashes::gl
 	void apply( ContextLock const & context
 		, CmdBindSrcFramebuffer const & cmd )
 	{
-		if ( get( get( context.getDevice() )->getBlitSrcFbo() )->getInternal() == GL_INVALID_INDEX )
+		get( context.getDevice() )->ensureBlitFbos();
+		auto fbo = get( context.getDevice() )->getBlitSrcFbo();
+
+		if ( get( fbo )->getInternal() == GL_INVALID_INDEX )
 		{
 			glLogCall( context
 				, glGenFramebuffers
 				, 1
-				, &get( get( context.getDevice() )->getBlitSrcFbo() )->getInternal() );
+				, &get( fbo )->getInternal() );
 		}
 
 		glLogCall( context
 			, glBindFramebuffer
 			, cmd.target
-			, get( get( context.getDevice() )->getBlitSrcFbo() )->getInternal() );
+			, get( fbo )->getInternal() );
 	}
 
 	void apply( ContextLock const & context
 		, CmdBindDstFramebuffer const & cmd )
 	{
-		if ( get( get( context.getDevice() )->getBlitDstFbo() )->getInternal() == GL_INVALID_INDEX )
+		get( context.getDevice() )->ensureBlitFbos();
+		auto fbo = get( context.getDevice() )->getBlitDstFbo();
+
+		if ( get( fbo )->getInternal() == GL_INVALID_INDEX )
 		{
 			glLogCall( context
 				, glGenFramebuffers
 				, 1
-				, &get( get( context.getDevice() )->getBlitDstFbo() )->getInternal() );
+				, &get( fbo )->getInternal() );
 		}
 
 		glLogCall( context
 			, glBindFramebuffer
 			, cmd.target
-			, get( get( context.getDevice() )->getBlitDstFbo() )->getInternal() );
+			, get( fbo )->getInternal() );
 	}
 
 	void apply( ContextLock const & context
@@ -637,6 +654,17 @@ namespace ashes::gl
 	void apply( ContextLock const & context
 		, CmdDraw const & cmd )
 	{
+		// Set SPIRV_Cross_BaseInstance = 0 for non-base-instance draws
+		{
+			GLint prog = 0;
+			glGetIntegerv( 0x8B8D /*GL_CURRENT_PROGRAM*/, &prog );
+			if ( prog != 0 )
+			{
+				int loc = glGetUniformLocation( prog, "SPIRV_Cross_BaseInstance" );
+				if ( loc >= 0 )
+					glUniform1i( loc, 0 );
+			}
+		}
 		glLogCall( context
 			, glDrawArraysInstanced
 			, cmd.mode
@@ -648,13 +676,23 @@ namespace ashes::gl
 	void apply( ContextLock const & context
 		, CmdDrawBaseInstance const & cmd )
 	{
+		// Set SPIRV_Cross_BaseInstance uniform (NVIDIA 390: gl_BaseInstanceARB broken)
+		{
+			GLint prog = 0;
+			glGetIntegerv( 0x8B8D /*GL_CURRENT_PROGRAM*/, &prog );
+			if ( prog != 0 )
+			{
+				int loc = glGetUniformLocation( prog, "SPIRV_Cross_BaseInstance" );
+				if ( loc >= 0 )
+					glUniform1i( loc, int( cmd.firstInstance ) );
+			}
+		}
 		glLogCall( context
-			, glDrawArraysInstancedBaseInstance
+			, glDrawArraysInstanced
 			, cmd.mode
 			, GLint( cmd.firstVertex )
 			, GLsizei( cmd.vtxCount )
-			, GLsizei( cmd.instCount )
-			, GLuint( cmd.firstInstance ) );
+			, GLsizei( cmd.instCount ) );
 	}
 
 	void apply( ContextLock const & context
@@ -677,6 +715,7 @@ namespace ashes::gl
 	void apply( ContextLock const & context
 		, CmdDrawIndexed const & cmd )
 	{
+		++g_frameDrawCount;
 		glLogCall( context
 			, glDrawElementsInstancedBaseVertex
 			, cmd.mode
@@ -690,15 +729,25 @@ namespace ashes::gl
 	void apply( ContextLock const & context
 		, CmdDrawIndexedBaseInstance const & cmd )
 	{
+		// Set SPIRV_Cross_BaseInstance uniform (NVIDIA 390: gl_BaseInstanceARB broken)
+		{
+			GLint prog = 0;
+			glGetIntegerv( 0x8B8D /*GL_CURRENT_PROGRAM*/, &prog );
+			if ( prog != 0 )
+			{
+				int loc = glGetUniformLocation( prog, "SPIRV_Cross_BaseInstance" );
+				if ( loc >= 0 )
+					glUniform1i( loc, int( cmd.firstInstance ) );
+			}
+		}
 		glLogCall( context
-			, glDrawElementsInstancedBaseVertexBaseInstance
+			, glDrawElementsInstancedBaseVertex
 			, cmd.mode
 			, GLsizei( cmd.indexCount )
 			, cmd.type
 			, getBufferOffset( intptr_t( cmd.indexOffset ) )
 			, GLsizei( cmd.instCount )
-			, GLint( cmd.vertexOffset )
-			, GLuint( cmd.firstInstance ) );
+			, GLint( cmd.vertexOffset ) );
 	}
 
 	void apply( ContextLock const & context

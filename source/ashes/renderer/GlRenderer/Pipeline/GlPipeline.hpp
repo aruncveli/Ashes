@@ -199,6 +199,7 @@ namespace ashes::gl
 		VkVertexInputBindingDescriptionArray m_vertexBindingDescriptions;
 		VkVertexInputAttributeDescriptionArray m_vertexAttributeDescriptions;
 		Optional< VkPipelineVertexInputStateCreateInfo > m_vertexInputState{};
+		Optional< VkPipelineRasterizationStateCreateInfo > m_backRasterizationState;
 		mutable ContextState m_backContextState;
 		Optional< VkPipelineRasterizationStateCreateInfo > m_rtotRasterizationState;
 		mutable ContextState m_rtotContextState;

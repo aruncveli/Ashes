@@ -36,6 +36,7 @@ namespace ashes::gl
 		VkSwapchainCreateInfoKHR m_createInfo;
 		VkImage m_image;
 		VkDeviceMemory m_deviceMemory;
-		VkImageView m_view;
+		VkImageView m_view{};
+		mutable GLuint m_presentFbo{ 0 };
 	};
 }

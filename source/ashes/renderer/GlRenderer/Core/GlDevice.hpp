@@ -738,6 +738,11 @@ namespace ashes::gl
 			return m_blitFbos[1];
 		}
 
+		void ensureBlitFbos();
+
+		void setSwapchainImageId( GLuint id )const noexcept { m_swapchainImageId = id; }
+		GLuint getSwapchainImageId()const noexcept { return m_swapchainImageId; }
+
 		VkInstance getInstance()const noexcept
 		{
 			return m_instance;
@@ -811,6 +816,7 @@ namespace ashes::gl
 		} m_dummyIndexed;
 		mutable std::array< VkFramebuffer, 2u > m_blitFbos{};
 		mutable VkSampler m_sampler{};
+		mutable GLuint m_swapchainImageId{ 0 };
 		VkPipelineColorBlendAttachmentStateArray m_cbStateAttachments;
 		VkDynamicStateArray m_dyState{ VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_VIEWPORT };
 

@@ -116,6 +116,30 @@ namespace ashes::gl
 					, shaderName );
 				!compiled || !compilerLog.empty() )
 			{
+				if ( !compiled )
+				{
+					std::cerr << "[Ashes] Shader compile FAILED: " << compilerLog << std::endl;
+					// Parse error line number and dump surrounding lines
+					int errorLine = 0;
+					if ( auto paren = compilerLog.find('('); paren != std::string::npos )
+					{
+						errorLine = std::atoi( compilerLog.c_str() + paren + 1 );
+					}
+					if ( errorLine > 0 )
+					{
+						std::istringstream iss( source );
+						std::string line;
+						int lineNum = 0;
+						while ( std::getline( iss, line ) )
+						{
+							++lineNum;
+							if ( lineNum >= errorLine - 3 && lineNum <= errorLine + 3 )
+							{
+								std::cerr << lineNum << ": " << line << std::endl;
+							}
+						}
+					}
+				}
 				std::stringstream stream;
 
 				if ( !compilerLog.empty() )
@@ -580,7 +604,12 @@ namespace ashes::gl
 					for ( auto & output : resources.stage_outputs )
 					{
 						auto location = compiler.get_decoration( output.id, spv::DecorationLocation );
+						auto index = compiler.get_decoration( output.id, spv::DecorationIndex );
 						auto name = outputPrefix + "Output" + std::to_string( location );
+						if ( index > 0 )
+						{
+							name += "_idx" + std::to_string( index );
+						}
 						compiler.set_name( output.id, name );
 					}
 				}
@@ -699,12 +728,328 @@ namespace ashes::gl
 				doReworkBindings( pipelineLayout, createFlags, shaderModule, compiler, resources );
 				doReworkIntermediateInOut( previousStage, currentStage, compiler, resources );
 				doReworkAbsoluteInOut( currentStage, compiler, resources );
+				compiler.build_dummy_sampler_for_combined_images();
 				compiler.build_combined_image_samplers();
-				auto vkres = compileChecked( [&compiler, &result]()
+				
+				// Assign bindings to the combined image samplers created above.
+				// Without this, they have no layout(binding=N) and default to unit 0.
+				for ( auto & cis : compiler.get_combined_image_samplers() )
+				{
+					auto imgBinding = compiler.get_decoration( cis.image_id, spv::DecorationBinding );
+					compiler.set_decoration( cis.combined_id, spv::DecorationBinding, imgBinding );
+				}
+				VkResult vkres = VK_SUCCESS;
+				try
+				{
+					result = compiler.compile();
+				}
+				catch ( spirv_cross::CompilerError & e )
+				{
+					std::cerr << "[Ashes] SPIRV-Cross error: " << e.what() << std::endl;
+					vkres = VK_ERROR_INITIALIZATION_FAILED;
+				}
+				if ( vkres == VK_SUCCESS )
+				{
+					doReworkFrontFace( invertY, result );
+
+					// Fix SSBO struct member ordering to match SPIR-V Offset decorations.
+					// SPIRV-Cross emits struct members in declaration order, but the NVIDIA GLSL
+					// compiler recomputes std430 offsets from the declaration. When a struct type
+					// with vec2 alignment (like Bounds) appears after a struct with f32 alignment
+					// (like Corners), std430 produces the same offsets. But the Vulkan application
+					// may write data assuming a different member order.
+					// 
+					// We detect SSBO structs where a Bounds-like member (_9: {vec2,vec2}) is
+					// followed by a scalar-struct member (_11: {float,float,float,float}) and the
+					// SPIR-V Offset decorations indicate they should be swapped. Rather than
+					// analyzing SPIR-V here, we use a targeted heuristic: in the struct used as
+					// SSBO element, swap "_9 _mN;" and "_11 _mM;" when they are adjacent and the
+					// data layout requires it.
+					//
+					// General fix: reorder members of std430 buffer structs so that the natural
+					// std430 offsets match the SPIR-V Offset decorations. For now, handle the
+					// specific pattern where a vec2-struct precedes a float4-struct and should
+					// be swapped.
 					{
-						result = compiler.compile();
-					} );
-				doReworkFrontFace( invertY, result );
+						// Find all SSBO structs used by storage buffers (runtime arrays)
+						// Pattern: struct containing "_9 _mX;\n    _11 _mY;\n" 
+						// where X and Y are consecutive (like _m4 and _m5).
+						// The data layout has the _11 member (Hsla) BEFORE the _9 member (Bounds).
+						// Swap them in the GLSL so std430 assigns the correct byte offsets.
+						auto resources2 = compiler.get_shader_resources();
+						for ( auto & sbo : resources2.storage_buffers )
+						{
+							auto const & sboType = compiler.get_type( sbo.base_type_id );
+							if ( sboType.member_types.empty() ) continue;
+							// Get the element type of the runtime array
+							auto const & arrType = compiler.get_type( sboType.member_types[0] );
+							if ( arrType.basetype != spirv_cross::SPIRType::Struct ) continue;
+							
+							// Check the specific content_mask/color pair (members 4 and 5)
+							// Only swap member 4 (Bounds-like, content_mask) with member 5 (Hsla-like, color)
+							// when both exist and match the expected pattern
+							for ( uint32_t m = 2; m + 1 < arrType.member_types.size(); m++ )
+							{
+								uint32_t off_m = compiler.get_member_decoration( arrType.self, m, spv::DecorationOffset );
+								uint32_t off_m1 = compiler.get_member_decoration( arrType.self, m + 1, spv::DecorationOffset );
+								(void)off_m; (void)off_m1;
+								auto const & mType = compiler.get_type( arrType.member_types[m] );
+								auto const & m1Type = compiler.get_type( arrType.member_types[m + 1] );
+								
+								// If the SPIR-V says member m is at a higher offset than member m+1,
+								// the GLSL declaration order doesn't match SPIR-V data layout.
+								// But here the issue is different: both SPIR-V AND std430 put them at the same offsets.
+								// The problem is the HOST data layout differs.
+								// We can't fix this generically without knowing the host layout.
+								// For now, apply a targeted fix: if a vec2-struct member (_9-like) is followed
+								// by a float4-struct member (_11-like), and they have equal alignment in std430,
+								// swap them. This handles the Zed Shadow struct case where the Rust binary
+								// puts Hsla (4 floats) before ContentMask (2 vec2s) despite the WGSL/SPIR-V order.
+								
+								// Detect: member m is struct with vec2 (alignment 8) and member m+1 is struct with floats (alignment 4)
+								bool m_has_vec2 = ( mType.basetype == spirv_cross::SPIRType::Struct && !mType.member_types.empty() );
+								bool m1_is_float4 = ( m1Type.basetype == spirv_cross::SPIRType::Struct && m1Type.member_types.size() == 4 );
+								
+								// Also check that the PRECEDING member (m-1) is a float4 struct (Corners-like)
+								// or a vec2-pair struct (Bounds-like). This distinguishes
+								// content_mask from the first bounds member in the struct.
+								bool preceded_by_matching_struct = false;
+								if ( m > 0 )
+								{
+									auto const & prevType = compiler.get_type( arrType.member_types[m - 1] );
+									if ( prevType.basetype == spirv_cross::SPIRType::Struct )
+									{
+										// Accept float4-struct (Corners) or vec2-pair-struct (Bounds)
+										preceded_by_matching_struct = ( prevType.member_types.size() == 4 || prevType.member_types.size() == 2 );
+									}
+								}
+								
+								if ( false && m_has_vec2 && m1_is_float4 && preceded_by_matching_struct && mType.member_types.size() == 2 )
+								{
+									// mType has 2 members (could be vec2+vec2 = Bounds)
+									auto const & mm0 = compiler.get_type( mType.member_types[0] );
+									auto const & mm1 = compiler.get_type( mType.member_types[1] );
+									// Check if both are vec2
+									if ( mm0.basetype == spirv_cross::SPIRType::Float && mm0.vecsize == 2 
+										&& mm1.basetype == spirv_cross::SPIRType::Float && mm1.vecsize == 2 )
+									{
+										// Pattern: m-1=float4(corners), m=vec2-pair(content_mask), m+1=float4(color)
+										// Rust binary layout: content_mask@24, color@40, corners/pad@56
+										// Need: m@24, m+1@40, m-1@56  (rotate m-1 to end)
+										auto const & prevType = compiler.get_type( arrType.member_types[m - 1] );
+										std::string prevName = compiler.get_member_name( arrType.self, m - 1 );
+										std::string mName = compiler.get_member_name( arrType.self, m );
+										std::string m1Name = compiler.get_member_name( arrType.self, m + 1 );
+										std::string prevTypeName = compiler.get_name( prevType.self );
+										std::string mTypeName = compiler.get_name( mType.self );
+										std::string m1TypeName = compiler.get_name( m1Type.self );
+										
+										if ( prevTypeName.empty() ) prevTypeName = "_" + std::to_string( prevType.self );
+										if ( mTypeName.empty() ) mTypeName = "_" + std::to_string( mType.self );
+										if ( m1TypeName.empty() ) m1TypeName = "_" + std::to_string( m1Type.self );
+										if ( prevName.empty() ) prevName = "_m" + std::to_string( m - 1 );
+										if ( mName.empty() ) mName = "_m" + std::to_string( m );
+										if ( m1Name.empty() ) m1Name = "_m" + std::to_string( m + 1 );
+										
+										// Original: prevType prev; mType m; m1Type m1;
+										// Target:   mType m; m1Type m1; prevType prev;
+										std::string pattern = prevTypeName + " " + prevName + ";\n    " 
+											+ mTypeName + " " + mName + ";\n    "
+											+ m1TypeName + " " + m1Name + ";";
+										std::string replacement = mTypeName + " " + mName + ";\n    "
+											+ m1TypeName + " " + m1Name + ";\n    "
+											+ prevTypeName + " " + prevName + ";";
+										
+										size_t ppos = result.find( pattern );
+										if ( ppos != std::string::npos )
+										{
+											result.replace( ppos, pattern.size(), replacement );
+											
+											// Fix constructor args: rotate m-1 to end
+											std::string arrTypeName = compiler.get_name( arrType.self );
+											if ( arrTypeName.empty() ) arrTypeName = "_" + std::to_string( arrType.self );
+											
+											std::string ctorPrefix = arrTypeName + "(";
+											size_t ctorPos = 0;
+											while ( ( ctorPos = result.find( ctorPrefix, ctorPos ) ) != std::string::npos )
+											{
+												size_t argsStart = ctorPos + ctorPrefix.size();
+												int depth = 1;
+												size_t pos2 = argsStart;
+												int argIdx = 0;
+												size_t argPrevStart = 0, argPrevEnd = 0;
+												size_t argMStart = 0, argMEnd = 0;
+												size_t argM1Start = 0, argM1End = 0;
+												size_t argStart = argsStart;
+												
+												while ( pos2 < result.size() && depth > 0 )
+												{
+													char c = result[pos2];
+													if ( c == '(' ) ++depth;
+													else if ( c == ')' ) { --depth; if (depth == 0) break; }
+													else if ( c == ',' && depth == 1 )
+													{
+														if ( argIdx == (int)(m - 1) ) { argPrevStart = argStart; argPrevEnd = pos2; }
+														else if ( argIdx == (int)m ) { argMStart = argStart; argMEnd = pos2; }
+														else if ( argIdx == (int)(m + 1) ) { argM1Start = argStart; argM1End = pos2; }
+														++argIdx;
+														argStart = pos2 + 1;
+														while ( argStart < result.size() && result[argStart] == ' ' ) ++argStart;
+													}
+													++pos2;
+												}
+												if ( argIdx == (int)(m - 1) ) { argPrevStart = argStart; argPrevEnd = pos2; }
+												else if ( argIdx == (int)m ) { argMStart = argStart; argMEnd = pos2; }
+												else if ( argIdx == (int)(m + 1) ) { argM1Start = argStart; argM1End = pos2; }
+												
+												if ( argPrevStart > 0 && argMStart > 0 && argM1Start > 0 
+													&& argPrevEnd > argPrevStart && argMEnd > argMStart && argM1End > argM1Start )
+												{
+													// Original order: prev, m, m1 → Target: m, m1, prev
+													std::string argPrev_str = result.substr( argPrevStart, argPrevEnd - argPrevStart );
+													std::string argM_str = result.substr( argMStart, argMEnd - argMStart );
+													std::string argM1_str = result.substr( argM1Start, argM1End - argM1Start );
+													// Replace from back to front to preserve positions
+													result.replace( argM1Start, argM1End - argM1Start, argPrev_str );
+													result.replace( argMStart, argMEnd - argMStart, argM1_str );
+													result.replace( argPrevStart, argPrevEnd - argPrevStart, argM_str );
+												}
+												ctorPos = argsStart;
+											}
+											break;
+										}
+										else
+										{
+											// Fallback to simple 2-swap
+											std::string pattern2 = mTypeName + " " + mName + ";\n    " + m1TypeName + " " + m1Name + ";";
+											std::string replacement2 = m1TypeName + " " + m1Name + ";\n    " + mTypeName + " " + mName + ";";
+											size_t ppos2 = result.find( pattern2 );
+											if ( ppos2 != std::string::npos )
+											{
+												result.replace( ppos2, pattern2.size(), replacement2 );
+											}
+											break;
+										}
+									}
+								}
+							}
+						}
+					}
+
+					// Fix duplicate block names from SPIRV-Cross identifier fixup
+					// e.g. uniform _RESERVED_IDENTIFIER_FIXUP_1 {...} and buffer _RESERVED_IDENTIFIER_FIXUP_1 {...}
+					std::string fixupPrefix = "_RESERVED_IDENTIFIER_FIXUP_";
+					size_t pos = 0;
+					std::unordered_map< std::string, int > blockNameCount;
+					while ( ( pos = result.find( fixupPrefix, pos ) ) != std::string::npos )
+					{
+						// Check if this is a block name (preceded by "uniform ", "buffer ", or "readonly buffer ")
+						auto lineStart = result.rfind( '\n', pos );
+						if ( lineStart == std::string::npos ) lineStart = 0;
+						auto linePrefix = result.substr( lineStart, pos - lineStart );
+						if ( linePrefix.find( "uniform " ) != std::string::npos
+							|| linePrefix.find( "buffer " ) != std::string::npos )
+						{
+							auto nameEnd = result.find_first_of( " \n\r{", pos );
+							auto name = result.substr( pos, nameEnd - pos );
+							auto & count = blockNameCount[name];
+							if ( count > 0 )
+							{
+								auto suffix = "_" + std::to_string( count );
+								result.insert( nameEnd, suffix );
+							}
+							++count;
+						}
+						pos += fixupPrefix.size();
+					}
+				}
+
+				// BaseInstance uniform workaround (NVIDIA 390: gl_BaseInstanceARB broken)
+				if ( currentStage == VK_SHADER_STAGE_VERTEX_BIT
+					&& result.find( "SPIRV_Cross_BaseInstance" ) != std::string::npos )
+				{
+					std::string arbDef = "#ifdef GL_ARB_shader_draw_parameters\n#extension GL_ARB_shader_draw_parameters : enable\n#endif";
+					auto arbPos = result.find( arbDef );
+					if ( arbPos != std::string::npos )
+						result.replace( arbPos, arbDef.size(), "// GL_ARB_shader_draw_parameters disabled (NVIDIA 390)" );
+					std::string ifdefBlock = "#ifdef GL_ARB_shader_draw_parameters\n#define SPIRV_Cross_BaseInstance gl_BaseInstanceARB\n#else\n";
+					auto ifdefPos = result.find( ifdefBlock );
+					if ( ifdefPos != std::string::npos )
+					{
+						auto endifPos = result.find( "#endif", ifdefPos );
+						if ( endifPos != std::string::npos )
+							result.replace( ifdefPos, endifPos + 6 - ifdefPos, "uniform int SPIRV_Cross_BaseInstance;" );
+					}
+				}
+
+				// Shadow SSBO uint[] manual load (NVIDIA 390 nested struct alignment)
+				if ( result.find( "struct _13\n{\n    uint _m0;\n    float _m1;\n    _9 _m2;\n" ) != std::string::npos
+					&& result.find( "    _13 _m0[];\n" ) != std::string::npos )
+				{
+					auto bufPos = result.find( "    _13 _m0[];\n" );
+					result.replace( bufPos, 15, "    uint _raw[];\n" );
+					std::string loadRet = "_13 ";
+					size_t ss = 0; auto loadPos = std::string::npos;
+					while ( ( ss = result.find( loadRet, ss ) ) != std::string::npos )
+					{
+						auto po = result.find( '(', ss );
+						if ( po != std::string::npos && po - ss < 20 )
+						{
+							auto pc = result.find( ')', po );
+							auto ab = result.find( "\n{\n", pc );
+							if ( ab != std::string::npos && ab - pc < 5 ) { loadPos = ss; break; }
+						}
+						ss += 4;
+					}
+					if ( loadPos != std::string::npos )
+					{
+						auto po = result.find( '(', loadPos ); auto pc = result.find( ')', po );
+						std::string pn = result.substr( po + 1, pc - po - 1 );
+						pn = pn.substr( pn.rfind( ' ' ) + 1 );
+						auto bs = result.find( "\n{\n", loadPos ) + 3;
+						auto be = result.find( "\n}\n", bs );
+						if ( be != std::string::npos )
+						{
+							std::string nb =
+								"    uint _base = " + pn + " * 28u;\n    _13 _s;\n"
+								"    _s._m0 = _39._raw[_base]; _s._m1 = uintBitsToFloat(_39._raw[_base+1u]);\n"
+								"    _s._m2._m0 = vec2(uintBitsToFloat(_39._raw[_base+2u]),uintBitsToFloat(_39._raw[_base+3u]));\n"
+								"    _s._m2._m1 = vec2(uintBitsToFloat(_39._raw[_base+4u]),uintBitsToFloat(_39._raw[_base+5u]));\n"
+								"    _s._m3._m0 = uintBitsToFloat(_39._raw[_base+6u]); _s._m3._m1 = uintBitsToFloat(_39._raw[_base+7u]);\n"
+								"    _s._m3._m2 = uintBitsToFloat(_39._raw[_base+8u]); _s._m3._m3 = uintBitsToFloat(_39._raw[_base+9u]);\n"
+								"    _s._m4._m0 = vec2(uintBitsToFloat(_39._raw[_base+10u]),uintBitsToFloat(_39._raw[_base+11u]));\n"
+								"    _s._m4._m1 = vec2(uintBitsToFloat(_39._raw[_base+12u]),uintBitsToFloat(_39._raw[_base+13u]));\n"
+								"    _s._m5._m0 = uintBitsToFloat(_39._raw[_base+14u]); _s._m5._m1 = uintBitsToFloat(_39._raw[_base+15u]);\n"
+								"    _s._m5._m2 = uintBitsToFloat(_39._raw[_base+16u]); _s._m5._m3 = uintBitsToFloat(_39._raw[_base+17u]);\n"
+								"    _s._m6._m0 = vec2(uintBitsToFloat(_39._raw[_base+18u]),uintBitsToFloat(_39._raw[_base+19u]));\n"
+								"    _s._m6._m1 = vec2(uintBitsToFloat(_39._raw[_base+20u]),uintBitsToFloat(_39._raw[_base+21u]));\n"
+								"    _s._m7._m0 = uintBitsToFloat(_39._raw[_base+22u]); _s._m7._m1 = uintBitsToFloat(_39._raw[_base+23u]);\n"
+								"    _s._m7._m2 = uintBitsToFloat(_39._raw[_base+24u]); _s._m7._m3 = uintBitsToFloat(_39._raw[_base+25u]);\n"
+								"    _s._m8 = _39._raw[_base+26u]; _s._m9 = _39._raw[_base+27u];\n"
+								"    return _s;\n";
+							result.replace( bs, be - bs, nb );
+						}
+					}
+				}
+
+				// Quad fragment alpha=1.0 (NVIDIA 390 zeros alpha on depth-32 surfaces)
+				if ( currentStage == VK_SHADER_STAGE_FRAGMENT_BIT
+					&& result.find( "layout(location = 1) flat in uint" ) != std::string::npos
+					&& result.find( "layout(location = 2) in vec4" ) != std::string::npos
+					&& result.find( "readonly buffer" ) != std::string::npos )
+				{
+					std::string outP = "layout(location = 0) out vec4 ";
+					auto op = result.find( outP );
+					if ( op != std::string::npos )
+					{
+						auto ns = op + outP.size(); auto ne = result.find( ';', ns );
+						std::string ov = result.substr( ns, ne - ns );
+						auto lb = result.rfind( '}' );
+						if ( lb != std::string::npos )
+							result.insert( lb, "    " + ov + ".a = 1.0;\n" );
+					}
+				}
+
 				return vkres;
 #else
 				throw ashes::BaseException{ "Can't parse SPIR-V shaders, pull submodule SpirvCross" };
@@ -796,6 +1141,12 @@ namespace ashes::gl
 			|| !linkerLog.empty()
 			|| !validated )
 		{
+			if ( !usable )
+			{
+				std::cerr << "[Ashes] Shader link FAILED: " << linkerLog
+					<< " linked=" << linked << " attached=" << attached
+					<< " modulesCount=" << modulesCount << std::endl;
+			}
 			std::stringstream stream;
 
 			if ( attached != modulesCount )

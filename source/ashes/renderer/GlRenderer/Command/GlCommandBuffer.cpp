@@ -4,6 +4,8 @@ See LICENSE file in root folder.
 */
 #include "Command/GlCommandBuffer.hpp"
 
+#include <iostream>
+
 #include "Buffer/GlBuffer.hpp"
 #include "Buffer/GlGeometryBuffers.hpp"
 #include "Command/GlCommandPool.hpp"
@@ -413,6 +415,11 @@ namespace ashes::gl
 	void CommandBuffer::bindPipeline( VkPipeline pipeline
 		, VkPipelineBindPoint bindingPoint )const
 	{
+		if ( !pipeline )
+		{
+			return;
+		}
+
 		if ( bindingPoint == VK_PIPELINE_BIND_POINT_GRAPHICS )
 		{
 			doCheckPipelineLayoutCompatibility( get( pipeline )->getLayout()
@@ -590,24 +597,22 @@ namespace ashes::gl
 		{
 			if ( isEmpty( get( m_state.currentGraphicsPipeline )->getVertexInputState() ) )
 			{
-				bindIndexBuffer( get( m_device )->getEmptyIndexedVaoIdx(), 0u, VK_INDEX_TYPE_UINT32 );
-				m_state.selectedVao = &get( m_device )->getEmptyIndexedVao();
-
-				if ( m_state.stack->isPrimitiveRestartEnabled() )
+				// Empty vertex input state: shader uses gl_VertexID/gl_InstanceID with SSBO.
+				// Use glDrawArraysInstanced directly to provide sequential gl_VertexID values.
+				if ( !m_state.selectedVao )
 				{
-					m_cmdList.emplace_back( makeCmd< OpType::ePrimitiveRestartIndex >( 0xFFFFFFFFu ) );
+					bindIndexBuffer( get( m_device )->getEmptyIndexedVaoIdx(), 0u, VK_INDEX_TYPE_UINT32 );
+					m_state.selectedVao = &get( m_device )->getEmptyIndexedVao();
 				}
 
 				doProcessMappedBoundVaoBuffersIn();
 				buildBindGeometryBuffersCommand( *m_state.selectedVao
 					, m_cmdList );
-				buildDrawIndexedCommand( vtxCount
+				buildDrawCommand( vtxCount
 					, instCount
-					, 0u
 					, firstVertex
 					, firstInstance
 					, get( m_state.currentGraphicsPipeline )->getInputAssemblyState().topology
-					, m_state.indexType
 					, m_cmdList );
 			}
 			else
@@ -672,6 +677,9 @@ namespace ashes::gl
 			assert( m_state.selectedVao );
 			buildBindGeometryBuffersCommand( *m_state.selectedVao
 				, m_cmdList );
+			auto iboOffset = m_state.selectedVao->hasIbo()
+				? ( get( m_state.selectedVao->getIbo().ibo )->getOffset() + m_state.selectedVao->getIbo().offset )
+				: uint64_t( 0u );
 			buildDrawIndexedCommand( indexCount
 				, instCount
 				, firstIndex
@@ -679,6 +687,7 @@ namespace ashes::gl
 				, firstInstance
 				, get( m_state.currentGraphicsPipeline )->getInputAssemblyState().topology
 				, m_state.indexType
+				, iboOffset
 				, m_cmdList );
 			m_cmdList.push_back( makeCmd< OpType::eBindVextexArray >( nullptr ) );
 			doProcessMappedBoundDescriptorsBuffersOut();

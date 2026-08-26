@@ -324,6 +324,7 @@ namespace ashes::gl
 		, m_vertexInputState{ makeOptional( createInfo.pVertexInputState
 			, m_vertexBindingDescriptions
 			, m_vertexAttributeDescriptions ) }
+		, m_backRasterizationState{ pipe::invertFrontFace( createInfo.pRasterizationState ) }
 		, m_backContextState
 		{
 			createInfo.pColorBlendState,
@@ -332,7 +333,9 @@ namespace ashes::gl
 			createInfo.pTessellationState,
 			createInfo.pInputAssemblyState,
 			createInfo.pViewportState,
-			createInfo.pRasterizationState,
+			( bool( m_backRasterizationState )
+				? &m_backRasterizationState.value()
+				: createInfo.pRasterizationState ),
 			createInfo.pDynamicState,
 		}
 		, m_rtotRasterizationState{ pipe::invertFrontFace( createInfo.pRasterizationState ) }
@@ -344,9 +347,7 @@ namespace ashes::gl
 			createInfo.pTessellationState,
 			createInfo.pInputAssemblyState,
 			createInfo.pViewportState,
-			( bool( m_rtotRasterizationState )
-				? &m_rtotRasterizationState.value()
-				: nullptr ),
+			createInfo.pRasterizationState,
 			createInfo.pDynamicState,
 		}
 		, m_layout{ createInfo.layout }
@@ -354,7 +355,7 @@ namespace ashes::gl
 		, m_subpass{ createInfo.subpass }
 		, m_basePipelineHandle{ createInfo.basePipelineHandle }
 		, m_basePipelineIndex{ createInfo.basePipelineIndex }
-		, m_backPipeline{ std::make_unique< ShaderProgram >( m_device, &m_backContextState, get( this ), m_stages, m_layout, createInfo.flags, m_renderPass, m_vertexInputState, true ) }
+		, m_backPipeline{ std::make_unique< ShaderProgram >( m_device, &m_backContextState, get( this ), m_stages, m_layout, createInfo.flags, m_renderPass, m_vertexInputState, false ) }
 		, m_rtotPipeline{ std::make_unique< ShaderProgram >( m_device, &m_rtotContextState, get( this ), m_stages, m_layout, createInfo.flags, m_renderPass, m_vertexInputState, false ) }
 		, m_vertexInputStateHash{ ( m_vertexInputState
 			? pipe::doHash( m_vertexInputState.value() )

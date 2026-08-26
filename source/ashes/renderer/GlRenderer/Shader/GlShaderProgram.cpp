@@ -10,8 +10,6 @@ See LICENSE file in root folder.
 
 #include "ashesgl_api.hpp"
 
-#include <iostream>
-
 namespace ashes::gl
 {
 	namespace shader

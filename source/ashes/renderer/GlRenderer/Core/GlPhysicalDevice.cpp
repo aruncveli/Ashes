@@ -145,6 +145,7 @@ namespace ashes::gl
 #if VK_KHR_maintenance1
 			VkExtensionProperties{ VK_KHR_MAINTENANCE1_EXTENSION_NAME, VK_KHR_MAINTENANCE1_SPEC_VERSION },
 #endif
+			VkExtensionProperties{ "VK_KHR_storage_buffer_storage_class", 1u },
 #if VK_KHR_portability_subset
 			VkExtensionProperties{ VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME, VK_KHR_PORTABILITY_SUBSET_SPEC_VERSION },
 #endif
@@ -219,7 +220,7 @@ namespace ashes::gl
 		{
 			auto & properties = it->second;
 
-			if ( !find( ARB_internalformat_query2 ) )
+			if ( true || !find( ARB_internalformat_query2 ) || !get( m_instance )->hasContext() )
 			{
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wuseless-cast"
@@ -892,8 +893,8 @@ namespace ashes::gl
 		m_glFeatures.has420PackExtensions = find( ARB_shading_language_420pack );
 		m_glFeatures.hasCopyImage = find( ARB_copy_image );
 		m_glFeatures.hasProgramPipelines = false;// find( ARB_separate_shader_objects );
-		m_glFeatures.hasTextureStorage = findAll( { ARB_texture_storage, ARB_texture_storage_multisample } );
-		m_glFeatures.hasTextureViews = find( ARB_texture_view );
+		m_glFeatures.hasTextureStorage = VK_FALSE; // Disabled: glTexStorage2D silently fails on NVIDIA 390 (verify shows 0x0 dimensions)
+		m_glFeatures.hasTextureViews = VK_FALSE; // Disabled: glTextureView causes FRAMEBUFFER_INCOMPLETE_ATTACHMENT on NVIDIA 390
 		m_glFeatures.hasViewportArrays = find( ARB_viewport_array );
 		m_glFeatures.hasProgramInterfaceQuery = find( ARB_program_interface_query );
 
@@ -1071,7 +1072,8 @@ namespace ashes::gl
 		m_properties.limits.minMemoryMapAlignment = 64u;
 		context.getValue( GL_VALUE_NAME_TEXTURE_BUFFER_OFFSET_ALIGNMENT, m_properties.limits.minTexelBufferOffsetAlignment );
 		context.getValue( GL_VALUE_NAME_UNIFORM_BUFFER_OFFSET_ALIGNMENT, m_properties.limits.minUniformBufferOffsetAlignment );
-		m_properties.limits.minStorageBufferOffsetAlignment = 1u;
+		m_properties.limits.minStorageBufferOffsetAlignment = 32u;
+		context.getValue( GL_VALUE_NAME_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, m_properties.limits.minStorageBufferOffsetAlignment );
 		context.getValue( GL_VALUE_NAME_MIN_PROGRAM_TEXEL_OFFSET, m_properties.limits.minTexelOffset );
 		m_properties.limits.minTexelOffset = std::min( m_properties.limits.minTexelOffset, -8 );
 		context.getValue( GL_VALUE_NAME_MAX_PROGRAM_TEXEL_OFFSET, m_properties.limits.maxTexelOffset, 7u );

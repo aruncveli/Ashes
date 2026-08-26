@@ -1,5 +1,9 @@
 #include "Core/GlSwapChain.hpp"
 
+#include <iostream>
+
+#include "Command/Commands/GlCommandBase.hpp"
+#include "Command/GlQueue.hpp"
 #include "Core/GlDevice.hpp"
 #include "Image/GlImage.hpp"
 #include "Image/GlImageView.hpp"
@@ -174,6 +178,10 @@ namespace ashes::gl
 		}
 
 		auto context = get( m_device )->getContext();
+		std::cerr << "[Ashes] SwapchainKHR ctor: ctx=" << &context.getContext()
+			<< " img=" << get( m_image )->getInternal()
+			<< " view=" << (m_view ? get( m_view )->getInternal() : 0u)
+			<< std::endl;
 		glLogCall( context
 			, glGenFramebuffers
 			, 1
@@ -187,17 +195,26 @@ namespace ashes::gl
 			, GL_FRAMEBUFFER
 			, GL_ATTACHMENT_POINT_COLOR0
 			, GL_TEXTURE_2D
-			, ( hasTextureViews( device )
-				? get( m_view )->getInternal()
-				: get( m_image )->getInternal() )
+			, get( m_image )->getInternal()
 			, 0u );
 		checkCompleteness( get( this )
 			, context->glCheckFramebufferStatus( GL_FRAMEBUFFER ) );
+		{
+			auto sts = context->glCheckFramebufferStatus( GL_FRAMEBUFFER );
+			std::cerr << "[Ashes] SwapchainKHR ctor FBO status: fbo=" << m_internal
+				<< " status=0x" << std::hex << sts << std::dec
+				<< " format=" << m_createInfo.imageFormat
+				<< " imgTarget=0x" << std::hex << get( m_image )->getTarget()
+				<< " imgIntFmt=0x" << get( m_image )->getInternalFormat() << std::dec
+				<< " extent=" << m_createInfo.imageExtent.width << "x" << m_createInfo.imageExtent.height
+				<< std::endl;
+		}
 		glLogCall( context
 			, glBindFramebuffer
 			, GL_FRAMEBUFFER
 			, 0 );
 		registerObject( m_device, *this );
+		get( m_device )->setSwapchainImageId( get( m_image )->getInternal() );
 	}
 
 	SwapchainKHR::~SwapchainKHR()noexcept
@@ -209,6 +226,14 @@ namespace ashes::gl
 				, glDeleteFramebuffers
 				, 1
 				, &m_internal );
+
+			if ( m_presentFbo )
+			{
+				glLogCall( context
+					, glDeleteFramebuffers
+					, 1
+					, &m_presentFbo );
+			}
 
 			if ( hasTextureViews( m_device ) )
 			{

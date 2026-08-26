@@ -3,6 +3,10 @@
 #include "Core/GlContextLock.hpp"
 #include "Core/GlSurface.hpp"
 
+#if __linux__
+#	include <X11/Xlib.h>
+#endif
+
 #include "ashesgl_api.hpp"
 
 #if _WIN32
@@ -130,9 +134,24 @@ namespace ashes::gl
 		}
 		else if ( get( surface )->isXcb() )
 		{
-			return create( instance
-				, get( surface )->getXcbCreateInfo()
-				, &get( instance )->getCurrentContext() );
+			try
+			{
+				return create( instance
+					, get( surface )->getXcbCreateInfo()
+					, &get( instance )->getCurrentContext() );
+			}
+			catch ( ashes::BaseException & )
+			{
+				// XCB/EGL failed, fall back to X11/GLX with the actual window
+				auto xcbInfo = get( surface )->getXcbCreateInfo();
+				VkXlibSurfaceCreateInfoKHR xlibInfo{};
+				xlibInfo.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
+				xlibInfo.dpy = XOpenDisplay( nullptr );
+				xlibInfo.window = static_cast< Window >( xcbInfo.window );
+				return create( instance
+					, xlibInfo
+					, &get( instance )->getCurrentContext() );
+			}
 		}
 		else if ( get( surface )->isWayland() )
 		{

@@ -25,6 +25,11 @@ namespace ashes::gl
 		void reset( ContextLock const & context );
 		VkResult getStatus( ContextLock const & context );
 
+		void signal()
+		{
+			m_signaled = true;
+		}
+
 		GLsync getInternal()const
 		{
 			return m_fence;

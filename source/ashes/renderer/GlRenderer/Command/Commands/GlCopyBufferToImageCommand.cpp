@@ -24,6 +24,7 @@ namespace ashes::gl
 	{
 		glLogCommand( list, "CopyBufferToImageCommand" );
 		copyInfo.bufferOffset += src.getOffset();
+
 		auto copyTarget = convert( device
 			, get( dst )->getType()
 			, get( dst )->getArrayLayers()
@@ -242,12 +243,21 @@ namespace ashes::gl
 		, VkImage dst
 		, CmdList & list )
 	{
+		auto & binding = get( src )->getMemoryBinding();
+
+		if ( binding.isMapped() )
+		{
+			list.push_back( makeCmd< OpType::eUploadMemory >( binding.getParent()
+				, binding.getOffset()
+				, binding.getSize() ) );
+		}
+
 		buildCopyBufferToImageCommand( stack
 			, device
 			, copyInfo
 			, get( dst )->getUnpackFormat()
 			, get( dst )->getUnpackType()
-			, get( src )->getMemoryBinding()
+			, binding
 			, dst
 			, list );
 	}

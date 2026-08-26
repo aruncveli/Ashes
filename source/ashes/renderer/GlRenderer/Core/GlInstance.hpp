@@ -132,6 +132,11 @@ namespace ashes::gl
 			return m_features;
 		}
 
+		bool hasContext()const
+		{
+			return m_context || m_firstSurfaceContext;
+		}
+
 		Context & getCurrentContext()const
 		{
 			assert( m_context || m_firstSurfaceContext );
@@ -139,6 +144,13 @@ namespace ashes::gl
 				? *m_context.get()
 				: *m_firstSurfaceContext;
 		}
+
+		Context * getSurfaceContext()const
+		{
+			return m_firstSurfaceContext;
+		}
+
+		VkXlibSurfaceCreateInfoKHR getRenderWindowCreateInfo()const;
 
 		bool hasClearTexImage()const
 		{

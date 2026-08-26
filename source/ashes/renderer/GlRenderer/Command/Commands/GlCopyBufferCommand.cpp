@@ -25,7 +25,18 @@ namespace ashes::gl
 		, CmdList & list )
 	{
 		glLogCommand( list, "CopyBufferCommand" );
-		copybuf::adjustCopyInfo( get( src )->getMemoryBinding(), copyInfo.srcOffset );
+
+		// For HOST_COHERENT mapped memory, sync CPU data to GL buffer before reading.
+		auto & srcBinding = get( src )->getMemoryBinding();
+
+		if ( srcBinding.isMapped() )
+		{
+			list.push_back( makeCmd< OpType::eUploadMemory >( srcBinding.getParent()
+				, srcBinding.getOffset()
+				, srcBinding.getSize() ) );
+		}
+
+		copybuf::adjustCopyInfo( srcBinding, copyInfo.srcOffset );
 		copybuf::adjustCopyInfo( get( dst )->getMemoryBinding(), copyInfo.dstOffset );
 
 		if ( copyInfo.size == WholeSize )

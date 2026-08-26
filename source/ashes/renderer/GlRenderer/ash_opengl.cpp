@@ -475,12 +475,13 @@ namespace ashes::gl
 		if ( waitAll )
 		{
 			VkResult result = VK_SUCCESS;
+			auto pF = pFences;
 
 			for ( uint32_t i = 0u; i < fenceCount; ++i )
 			{
-				result = std::max( result
-					, get( *pFences )->wait( context, timeout, true, i > 0u ) );
-				++pFences;
+				auto r = get( *pF )->wait( context, timeout, true, i > 0u );
+				result = std::max( result, r );
+				++pF;
 			}
 
 			return result;
@@ -811,7 +812,7 @@ namespace ashes::gl
 			++pCreateInfos;
 		}
 
-		return result;
+		return VK_SUCCESS;
 	}
 
 	VkResult VKAPI_CALL vkCreateComputePipelines(
@@ -2150,7 +2151,10 @@ namespace ashes::gl
 		VkSurfaceKHR surface,
 		VkBool32* pSupported )
 	{
-		*pSupported = get( physicalDevice )->getPresentationSupport( queueFamilyIndex );
+		if ( pSupported )
+		{
+			*pSupported = get( physicalDevice )->getPresentationSupport( queueFamilyIndex );
+		}
 		return VK_SUCCESS;
 	}
 
@@ -2230,7 +2234,14 @@ namespace ashes::gl
 		VkFence fence,
 		uint32_t* pImageIndex )
 	{
-		return get( swapchain )->acquireNextImage( *pImageIndex );
+		auto result = get( swapchain )->acquireNextImage( *pImageIndex );
+
+		if ( result == VK_SUCCESS && fence )
+		{
+			get( fence )->signal();
+		}
+
+		return result;
 	}
 
 	VkResult VKAPI_CALL vkQueuePresentKHR(

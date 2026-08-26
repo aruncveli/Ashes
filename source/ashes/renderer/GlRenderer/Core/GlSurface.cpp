@@ -108,10 +108,13 @@ namespace ashes::gl
 	void SurfaceKHR::getDefaultSurfaceInfos( VkSurfaceFormatArrayKHR & formats
 		, VkSurfaceCapabilitiesKHR & capabilities )
 	{
+		formats.push_back( { VK_FORMAT_R8G8B8A8_SRGB, VK_COLORSPACE_SRGB_NONLINEAR_KHR } );
 		formats.push_back( { VK_FORMAT_R8G8B8A8_UNORM, VK_COLORSPACE_SRGB_NONLINEAR_KHR } );
+		formats.push_back( { VK_FORMAT_B8G8R8A8_SRGB, VK_COLORSPACE_SRGB_NONLINEAR_KHR } );
+		formats.push_back( { VK_FORMAT_B8G8R8A8_UNORM, VK_COLORSPACE_SRGB_NONLINEAR_KHR } );
 
 		capabilities.minImageCount = 1u;
-		capabilities.maxImageCount = 1u;
+		capabilities.maxImageCount = 8u;
 		capabilities.currentExtent.width = ~0u;
 		capabilities.currentExtent.height = ~0u;
 		capabilities.minImageExtent = { 1u, 1u };
@@ -120,6 +123,9 @@ namespace ashes::gl
 		capabilities.supportedUsageFlags = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 		capabilities.supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
 		capabilities.currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
-		capabilities.supportedCompositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+		capabilities.supportedCompositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+			| VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+			| VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR
+			| VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
 	}
 }

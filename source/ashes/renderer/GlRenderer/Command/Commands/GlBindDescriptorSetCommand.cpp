@@ -344,13 +344,25 @@ namespace ashes::gl
 			, uint32_t bindingIndex
 			, CmdList & list )
 		{
-			auto target = convertViewType( get( view )->getType()
-				, get( get( view )->getImage() )->getType()
-				, get( get( view )->getImage() )->getArrayLayers()
-				, get( get( view )->getImage() )->getSamples() );
+			auto viewInternal = get( view )->getInternal();
+			GlTextureType target;
+			if ( viewInternal != get( get( view )->getImage() )->getInternal() )
+			{
+				target = convertViewType( get( view )->getType()
+					, get( get( view )->getImage() )->getType()
+					, get( view )->getSubresourceRange().layerCount
+					, get( get( view )->getImage() )->getSamples() );
+			}
+			else
+			{
+				target = convertViewType( get( view )->getType()
+					, get( get( view )->getImage() )->getType()
+					, get( get( view )->getImage() )->getArrayLayers()
+					, get( get( view )->getImage() )->getSamples() );
+			}
 			list.push_back( makeCmd< OpType::eActiveTexture >( bindingIndex ) );
 			list.push_back( makeCmd< OpType::eBindTexture >( target
-				, get( get( view )->getImage() )->getInternal() ) );
+				, viewInternal ) );
 
 			if ( get( view )->getComponents().r != VK_COMPONENT_SWIZZLE_IDENTITY )
 			{

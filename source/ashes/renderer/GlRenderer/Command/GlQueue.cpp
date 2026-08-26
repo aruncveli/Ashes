@@ -49,6 +49,7 @@ See LICENSE file in root folder.
 
 namespace ashes::gl
 {
+
 	namespace queue
 	{
 		static void applyCmd( ContextLock const & lock, Command const & cmd )
@@ -520,8 +521,11 @@ namespace ashes::gl
 				{
 					auto const & glCommandBuffer = *get( commandBuffer );
 					glCommandBuffer.initialiseGeometryBuffers( context );
-					applyBuffer( context, glCommandBuffer.getCmds() );
+					auto const & cmds = glCommandBuffer.getCmds();
+					applyBuffer( context, cmds );
 					applyBuffer( context, glCommandBuffer.getCmdsAfterSubmit() );
+					// Ensure compute writes are visible to subsequent draws
+					context->glMemoryBarrier( GLuint( 0xFFFFFFFF ) /*GL_ALL_BARRIER_BITS*/ );
 				}
 			}
 
