@@ -43,6 +43,7 @@ launch_zed.sh
 launch_zed_native.sh
 screenshot_zed.sh
 test_zed.sh
+download-zed-source.sh
 summary.md
 next.md
 AGENTS.md

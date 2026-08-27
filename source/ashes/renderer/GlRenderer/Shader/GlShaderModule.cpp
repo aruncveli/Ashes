@@ -10,6 +10,7 @@ See LICENSE file in root folder.
 #include "Miscellaneous/GlValidator.hpp"
 
 #include <iostream>
+
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Walloc-zero"
 #include <regex>
@@ -670,6 +671,53 @@ namespace ashes::gl
 			}
 		}
 
+		// Vulkan fragment shaders always use an upper-left origin for gl_FragCoord
+		// (SPIR-V OriginUpperLeft), but the SPIRV-Cross GLSL backend emits gl_FragCoord
+		// unqualified, so it falls back to OpenGL's default lower-left origin. Ashes
+		// renders into GL's bottom-left-origin framebuffers (viewport Y is inverted and
+		// the result is presented upright), which leaves gl_FragCoord.y bottom-origin
+		// while shader logic authored for Vulkan (e.g. GPUI's quad SDF border
+		// computation) assumes a top-origin gl_FragCoord. This mismatch shifts
+		// SDF-based primitive edges by ~1px (visible as misaligned popup/menu borders).
+		//
+		// Redeclaring gl_FragCoord with layout(origin_upper_left) restores the Vulkan
+		// convention. This is core GLSL (>= 1.50) and needs no extension.
+		static void doReworkFragCoordOrigin( std::string & shader )
+		{
+			static std::string const glFragCoord = "gl_FragCoord";
+
+			if ( shader.find( glFragCoord ) == std::string::npos )
+			{
+				return;
+			}
+
+			// Already redeclared? (idempotent guard)
+			if ( shader.find( "origin_upper_left" ) != std::string::npos )
+			{
+				return;
+			}
+
+			// Insert the redeclaration right after the "#version ...\n" line so it
+			// precedes any use of gl_FragCoord.
+			auto versionPos = shader.find( "#version" );
+
+			if ( versionPos == std::string::npos )
+			{
+				return;
+			}
+
+			auto eol = shader.find( '\n', versionPos );
+
+			if ( eol == std::string::npos )
+			{
+				return;
+			}
+
+			static std::string const redecl =
+				"\nlayout(origin_upper_left) in vec4 gl_FragCoord;\n";
+			shader.insert( eol + 1u, redecl );
+		}
+
 		template< typename CompileT >
 		static VkResult compileChecked( CompileT comp )
 		{
@@ -751,6 +799,13 @@ namespace ashes::gl
 				if ( vkres == VK_SUCCESS )
 				{
 					doReworkFrontFace( invertY, result );
+
+					// Match Vulkan's upper-left gl_FragCoord origin. Only affects fragment
+					// shaders (guarded internally on presence of gl_FragCoord). Needed
+					// because Ashes renders into GL bottom-left-origin framebuffers, which
+					// otherwise leaves gl_FragCoord.y bottom-origin and shifts SDF-based
+					// primitive edges (e.g. GPUI menu/popup borders) by ~1px.
+					doReworkFragCoordOrigin( result );
 
 					// Fix SSBO struct member ordering to match SPIR-V Offset decorations.
 					// SPIRV-Cross emits struct members in declaration order, but the NVIDIA GLSL
@@ -1033,22 +1088,17 @@ namespace ashes::gl
 				}
 
 				// Quad fragment alpha=1.0 (NVIDIA 390 zeros alpha on depth-32 surfaces)
-				if ( currentStage == VK_SHADER_STAGE_FRAGMENT_BIT
-					&& result.find( "layout(location = 1) flat in uint" ) != std::string::npos
-					&& result.find( "layout(location = 2) in vec4" ) != std::string::npos
-					&& result.find( "readonly buffer" ) != std::string::npos )
-				{
-					std::string outP = "layout(location = 0) out vec4 ";
-					auto op = result.find( outP );
-					if ( op != std::string::npos )
-					{
-						auto ns = op + outP.size(); auto ne = result.find( ';', ns );
-						std::string ov = result.substr( ns, ne - ns );
-						auto lb = result.rfind( '}' );
-						if ( lb != std::string::npos )
-							result.insert( lb, "    " + ov + ".a = 1.0;\n" );
-					}
-				}
+				// NOTE (rounded corners / edge anti-aliasing):
+				// A previous NVIDIA-390 workaround appended `<out>.a = 1.0;` to the end of the
+				// quad fragment shader to counter alpha being zeroed on depth-32 surfaces. That
+				// clobber is INCORRECT for GPUI's quad shader: the fragment's output alpha is the
+				// signed-distance-field COVERAGE that produces both rounded corners and edge
+				// anti-aliasing (`clamp(0.5 - outer_sdf, 0, 1)`). Forcing it to 1.0 makes every
+				// fragment fully opaque, so popup / context-menu / command-palette containers
+				// (large rounded quads) render with SQUARE corners. Removing the clobber restores
+				// correct rounded corners; the rest of the UI (text, highlights, dimmed overlays,
+				// drop shadows) renders correctly without it, so the original alpha-zeroing
+				// symptom is no longer applicable here.
 
 				return vkres;
 #else
