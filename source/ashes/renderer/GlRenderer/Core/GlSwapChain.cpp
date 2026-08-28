@@ -5,6 +5,7 @@
 #include "Command/Commands/GlCommandBase.hpp"
 #include "Command/GlQueue.hpp"
 #include "Core/GlDevice.hpp"
+#include "Core/GlSurface.hpp"
 #include "Image/GlImage.hpp"
 #include "Image/GlImageView.hpp"
 #include "Miscellaneous/GlCallLogger.hpp"
@@ -229,7 +230,10 @@ namespace ashes::gl
 
 			if ( m_presentFbo )
 			{
-				glLogCall( context
+				// m_presentFbo was created on the surface's own context (FBOs are not
+				// shared between GL contexts), so it must be deleted there too.
+				auto surfaceContext = get( m_createInfo.surface )->getContext();
+				glLogCall( surfaceContext
 					, glDeleteFramebuffers
 					, 1
 					, &m_presentFbo );
@@ -277,7 +281,36 @@ namespace ashes::gl
 			dstExtent = get( m_createInfo.surface )->getDisplayCreateInfo().imageExtent;
 		}
 
-		auto context = get( m_device )->getContext();
+		// The final blit-to-window + buffer swap MUST happen on the context that owns
+		// THIS swapchain's surface (i.e. the one whose GL drawable is this swapchain's
+		// window), NOT on the device's single shared render context.
+		//
+		// The device context (Device::getContext(), == the FIRST surface's context) is
+		// permanently bound to the first/main window's drawable. Rendering into the
+		// swapchain image happens there. But if we also *present* through it, then for a
+		// SECONDARY window (e.g. Zed's settings window opened with Ctrl+,) we would blit
+		// that window's image into the MAIN window's back buffer and swap the MAIN
+		// window's drawable. The two windows then fight over the main drawable every
+		// frame, which manifests as the secondary window's content flashing in and out
+		// (and bleeding into the main window).
+		//
+		// Each SurfaceKHR owns its own Context, created as a *shared* context with the
+		// device/main context, so GL texture objects (the swapchain image) are visible in
+		// both. Container objects like framebuffers are NOT shared between GL contexts,
+		// however, so we cannot reuse m_internal (created on the device context) here; we
+		// lazily create a dedicated read-FBO (m_presentFbo) inside the surface context and
+		// attach the shared image texture to it for the blit.
+
+		// Ensure all rendering issued into the swapchain image on the device context is
+		// flushed before another (shared) context reads it. Required by the GL spec for
+		// cross-context object sharing.
+		{
+			auto renderContext = get( m_device )->getContext();
+			glLogEmptyCall( renderContext
+				, glFlush );
+		}
+
+		auto context = get( m_createInfo.surface )->getContext();
 
 		if ( context->hasPushDebugGroup() )
 		{
@@ -289,10 +322,18 @@ namespace ashes::gl
 				, "Swapchain final swap" );
 		}
 
+		if ( !m_presentFbo )
+		{
+			glLogCall( context
+				, glGenFramebuffers
+				, 1
+				, &m_presentFbo );
+		}
+
 		glLogCall( context
 			, glBindFramebuffer
 			, GL_READ_FRAMEBUFFER
-			, m_internal );
+			, m_presentFbo );
 		glLogCall( context
 			, glFramebufferTexture2D
 			, GL_READ_FRAMEBUFFER
