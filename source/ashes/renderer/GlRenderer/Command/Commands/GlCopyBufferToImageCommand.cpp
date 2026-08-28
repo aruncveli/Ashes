@@ -32,6 +32,32 @@ namespace ashes::gl
 		list.push_back( makeCmd< OpType::eBindBuffer >( GL_BUFFER_TARGET_PIXEL_UNPACK
 			, src.getInternal() ) );
 		stack.applyUnpackAlign( list, 1 );
+		// Emit the alignment unconditionally as well: the state-stack dedup in
+		// applyUnpackAlign can desync from the real GL state (it only emits on a tracked
+		// change), leaving GL_UNPACK_ALIGNMENT at its default 4. R8 sprite tiles whose
+		// width is not a multiple of 4 (e.g. gpui's monochrome icon atlas tiles) then get
+		// their rows misaligned on upload and shear diagonally.
+		list.push_back( makeCmd< OpType::ePixelStore >( GL_UNPACK_ALIGNMENT, 1 ) );
+		// Vulkan's VkBufferImageCopy::bufferRowLength / bufferImageHeight give the
+		// source buffer's row/layer stride (in texels/rows). When non-zero they may
+		// differ from the destination image extent (e.g. wgpu pads each row to
+		// COPY_BYTES_PER_ROW_ALIGNMENT). GL assumes tightly-packed rows unless told
+		// otherwise, so forward these strides via GL_UNPACK_ROW_LENGTH /
+		// GL_UNPACK_IMAGE_HEIGHT, else every row is read at the wrong offset and the
+		// upload shears diagonally.
+		auto const unpackRowLength = int32_t( copyInfo.bufferRowLength );
+		auto const unpackImageHeight = int32_t( copyInfo.bufferImageHeight );
+
+		if ( unpackRowLength != 0 )
+		{
+			list.push_back( makeCmd< OpType::ePixelStore >( GL_UNPACK_ROW_LENGTH, unpackRowLength ) );
+		}
+
+		if ( unpackImageHeight != 0 )
+		{
+			list.push_back( makeCmd< OpType::ePixelStore >( GL_UNPACK_IMAGE_HEIGHT, unpackImageHeight ) );
+		}
+
 		list.push_back( makeCmd< OpType::eBindTexture >( copyTarget
 			, get( dst )->getInternal() ) );
 
@@ -228,6 +254,16 @@ namespace ashes::gl
 				// Noop
 				break;
 			}
+		}
+
+		if ( unpackRowLength != 0 )
+		{
+			list.push_back( makeCmd< OpType::ePixelStore >( GL_UNPACK_ROW_LENGTH, 0 ) );
+		}
+
+		if ( unpackImageHeight != 0 )
+		{
+			list.push_back( makeCmd< OpType::ePixelStore >( GL_UNPACK_IMAGE_HEIGHT, 0 ) );
 		}
 
 		list.push_back( makeCmd< OpType::eBindBuffer >( GL_BUFFER_TARGET_PIXEL_UNPACK
