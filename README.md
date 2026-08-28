@@ -1,346 +1,139 @@
-<p align="center">
-  <a href="https://github.com/DragonJoker/Ashes/actions?query=workflow%3ABuild"><img alt="Build status" src="https://github.com/DragonJoker/Ashes/workflows/Build/badge.svg"></a>
-</p>
+# Ashes — fork for running Zed over OpenGL
 
+This is a fork of **[Ashes](https://github.com/DragonJoker/Ashes)** by
+[@DragonJoker](https://github.com/DragonJoker) and contributors.
 
-Ashes
-=====
-Ashes is a drop-in replacement or ICD to Vulkan.  
-It allows writing Vulkan code, and selecting the rendering API that will be used.  
-It also comes with ashespp, a C++ wrapper for Vulkan.  
-To build it, you can use CMake.
+For everything about the project itself — what Ashes is, the full renderer/API
+documentation, the build presets, the test and sample applications, and the
+validation setup — please read the **[upstream README](https://github.com/DragonJoker/Ashes/blob/master/README.md)**.
 
-## Renderers available
+All credit for Ashes goes to its original authors and maintainers. Ashes is a
+genuinely impressive piece of work: a drop-in Vulkan ICD that transparently
+translates Vulkan to OpenGL (3.3–4.6) or Direct3D 11. This fork would not exist
+without their effort, and the fixes here are small, targeted patches on top of
+that foundation. Thank you.
 
-- Vulkan: Ashes is a passthrough, when using Vulkan rendering API, and it has no additional cost if dynamic loader is used.
-- OpenGL: From OpenGL 3.3 to OpenGL 4.6 (Core profile), it can be used directly as an ICD.
-- Direct3D 11: From feature level 11.0.
+---
 
-## Supported platforms
+## Why this fork exists
 
-- Vulkan Renderer: Windows, Linux, MacOS.
-- OpenGL Renderer: Windows, Linux.
-- Direct3D11 Renderer: Windows.
-- XBox Renderer: XBox.
+I wanted to run the [Zed](https://zed.dev) editor on an old laptop whose GPU
+(GeForce 820M) is stuck on the legacy **NVIDIA 390** driver, which never got a
+usable Vulkan implementation. Zed's renderer (GPUI, on top of `wgpu`) requires
+Vulkan. On this machine the only Vulkan path is `llvmpipe` (CPU software
+rasterization), which is too slow to be pleasant.
 
-## How to use it
+Ashes' OpenGL renderer is the perfect bridge: the 390 driver exposes a complete
+**OpenGL 4.6** stack, so routing Zed's Vulkan calls through Ashes lets the GPU do
+the work. Out of the box, though, Zed exercised several code paths in the GL
+renderer that hadn't been hit before (GPUI's SDF-based quad/path shaders, its R8
+icon atlases, multi-window popups). Each surfaced a rendering bug or a
+driver-specific quirk. This fork collects the fixes needed to make Zed not just
+launch, but render and behave correctly.
 
-Three workflows are possible:
+The changes are deliberately conservative and Ashes-side only — the goal is to
+keep Ashes a faithful, app-agnostic Vulkan→GL translator, not to special-case
+Zed.
 
-### ICD mode
+## Test machine
 
-Just set the environment variable VK_ICD_FILENAMES to one of the jsons in Ashes' install dir, and you're done. 
+| | |
+|---|---|
+| **GPU** | NVIDIA GeForce 820M |
+| **Driver** | NVIDIA 390.157 (legacy), OpenGL 4.6 |
+| **OS** | Arch Linux, kernel 7.1.x |
+| **Display server** | Xorg (GLX path) |
+| **Compiler** | GCC 16.2.1 |
+| **Vulkan loader** | 1.4.357 |
+| **Zed** | 1.17.2 |
+| **glslang** | 15.0.0 (`vulkan-sdk-1.3.296.0`) |
 
-### Drop-in replacement mode
+> These fixes were developed and verified only on the configuration above.
+> The rendering-convention fixes (Y-origin, pixel-store alignment, per-surface
+> present) are general and should help other OpenGL targets; the items marked
+> *"NVIDIA 390"* are workarounds for that specific legacy driver and may be
+> unnecessary — or need adjusting — elsewhere.
 
-You load Ashes' shared library instead of Vulkan's, and you're done.  
-The API selection will be done on first call of `vkGetInstanceProcAddr` (for dynamic loader), or on first Vulkan API call (for static loader).  
+## What works
 
-### Manual mode
+Zed 1.17.2 runs through Ashes' GL renderer on the machine above, GPU-accelerated
+(confirmed not `llvmpipe` / not software-emulated). Verified working:
 
-You can ask for the list of loaded plugins, through a call to the function `int ashEnumeratePlugins( uint32_t * count , AshPluginDescription * plugins );`.  
-It works as Vulkan ones : if `plugins` is set to `NULL`, `count` will then contain the number of loaded plugins.  
+- Window rendering, title bar, tabs
+- Text editing, cursor tracking, multi-cursor
+- **Text selection highlight** (correct position/orientation)
+- Syntax highlighting, gutter, line numbers, indent guides
+- **Rounded corners** on popups, menus, command palette
+- Command palette, file finder, project file tree
+- Terminal panel
+- **Gutter icons** (e.g. breakpoint dot) rendered cleanly
+- Git blame annotations, LSP diagnostics, scrollbar markers
+- **Settings window** (`Ctrl+,`) and other secondary windows — each presents to
+  its own drawable (no flashing / bleed into the main window)
 
-### API
+## Fixes in this fork
 
-The following API is available, in `ashes.h`:  
+On top of upstream, on the `zed` branch (newest first):
 
-```c
-typedef struct AshPluginFeatures
-{
-	// Whether or not the plugin supports buffer ranges.
-	VkBool32 hasBufferRange;
-	// Whether or not the plugin supports image textures.
-	VkBool32 hasImageTexture;
-	// Whether or not the plugin supports vertex base instance.
-	VkBool32 hasBaseInstance;
-	// Whether or not the plugin supports clearing of single images.
-	VkBool32 hasClearTexImage;
-	// Whether or not the plugin supports compute shaders.
-	VkBool32 hasComputeShaders;
-	// Whether or not the plugin supports shader storage buffers.
-	VkBool32 hasStorageBuffers;
-	// Whether or not the plugin supports persistent mapping.
-	VkBool32 supportsPersistentMapping;
-	// The plugin's maximum supported shader language version.
-	uint32_t maxShaderLanguageVersion;
-} AshPluginFeatures;
+1. **Per-surface swapchain present** — each swapchain now does its final
+   blit-to-window and buffer swap on the context that owns *its* surface,
+   instead of the single shared device context. Fixes secondary windows (e.g.
+   the settings window) flashing in/out and bleeding into the main window.
+2. **Text-selection highlight orientation** — GPUI draws filled paths through an
+   offscreen intermediate texture that Ashes stores bottom-origin (GL) while the
+   composite pass samples it top-origin; the sampled V is flipped for the path
+   composite so selections aren't mirrored/invisible. Detected structurally so
+   glyph/sprite/SDF shaders are untouched.
+3. **R8 icon-atlas upload shear** — `GL_UNPACK_ALIGNMENT` is forced to 1 (plus
+   row-length forwarding) around buffer→image copies, fixing odd-width monochrome
+   tiles (icons/glyphs) shearing diagonally.
+4. **Rounded corners** — removed an old "force output alpha = 1.0" workaround that
+   was clobbering the quad shader's SDF coverage (which draws rounded corners and
+   edge AA).
+5. **`gl_FragCoord` origin** — inject `layout(origin_upper_left)` into fragment
+   shaders so SDF border math matches Vulkan's top-origin convention on GL's
+   bottom-origin framebuffers.
+6. **NVIDIA 390 workarounds + build** — base-instance uniform path, SSBO member
+   reordering to match SPIR-V offsets, duplicate-block-name fixes,
+   `vkCmdBeginRenderPass2`/`EndRenderPass2` stubs, and a glslang bump to build
+   under GCC 16.
 
-typedef struct AshPluginSupport
-{
-	// The plugin's priority (from 1 (low) to 10 (high)).
-	uint32_t priority;
-	// Whether or not the plugin is supported.
-	VkBool32 supported;
-} AshPluginSupport;
+See the individual commit messages for the full root-cause analysis of each.
 
-typedef struct AshPluginDescription
-{
-	//The plugin's short name.
-	char name[16];
-	//The plugin's description.
-	char description[64];
-	//The plugin's main entry point.
-	PFN_vkGetInstanceProcAddr getInstanceProcAddr;
-	//The plugin's supported features.
-	AshPluginFeatures features;
-	//The plugin's static functions (for static loader support).
-	AshPluginStaticFunction functions;
-	//The plugin's support informations.
-	AshPluginSupport support;
-} AshPluginDescription;
+## Building
 
-// Enumerates the available rendering APIs.
-typedef void( VKAPI_PTR * PFN_ashEnumeratePluginsDescriptions )( uint32_t *, AshPluginDescription * );
-Ashes_API void VKAPI_PTR ashEnumeratePluginsDescriptions( uint32_t * count
-	, AshPluginDescription * pDescriptions );
+Follow the upstream build instructions. On this machine:
 
-// Defines the active rendering API.
-typedef VkResult( VKAPI_PTR * PFN_ashSelectPlugin )( AshPluginDescription );
-Ashes_API VkResult VKAPI_PTR ashSelectPlugin( AshPluginDescription description );
-
-// Retrieves the active rendering API informations.
-typedef VkResult( VKAPI_PTR * PFN_ashGetPluginDescription )( AshPluginDescription * );
-Ashes_API VkResult VKAPI_PTR ashGetCurrentPluginDescription( AshPluginDescription * description );
-
+```bash
+cmake --preset dev-ninja-release -B build/release \
+  -DPROJECTS_WARNINGS_AS_ERRORS=OFF -DASHES_BUILD_TEMPLATES=OFF
+cmake --build build/release --target ashesGlRenderer
 ```
 
-From this, you can retrieve the supported rendering APIs, check the features they support, activate the one you want/can use.
+The GL renderer and its ICD manifest land in `binaries/amd64/Release/lib/`.
 
-Here is a small example, to select the rendering API from a command-line option:
-```c
-#define ASHES_VK_PROTOTYPES
-#include <ashes/ashes.h>
+## Running a Vulkan app through Ashes
 
-AshPluginDescription * enumeratePlugins( uint32_t * pluginsCount )
-{
-	AshPluginDescription * result = NULL;
-	ashEnumeratePluginsDescriptions( pluginsCount, NULL );
+Point the Vulkan loader at the Ashes GL ICD. Two notes for this setup:
 
-	if ( *pluginsCount )
-	{
-		result = malloc( ( *pluginsCount ) * sizeof( AshPluginDescription ) );
-		ashEnumeratePluginsDescriptions( pluginsCount, result );
-	}
+- Use the absolute path to the ICD JSON; the loader resolves the driver's
+  relative `library_path` against the JSON's own directory.
+- Disable `VK_LAYER_MESA_device_select` — it intercepts device enumeration and
+  crashes with non-native (translation) ICDs.
 
-	return result;
-}
-
-int selectPlugin( AshPluginDescription * plugins, uint32_t pluginsCount, char * option )
-{
-	int selectedPlugin = -1;
-
-	if ( pluginsCount > 0 )
-	{
-		char name[17];
-
-		for ( uint32_t i = 0; i < pluginsCount; ++i )
-		{
-			strncpy( name, "-", 16 );
-			strncat( name, plugins[i].name, 16 );
-
-			if ( strcmp( option, name ) == 0 )
-			{
-				selectedPlugin = i;
-			}
-		}
-	}
-
-	return selectedPlugin;
-}
-
-int main( int argc, char ** argv )
-{
-	uint32_t pluginsCount = 0u;
-	int selectedPlugin = -1;
-	AshPluginDescription * plugins = enumeratePlugins( &pluginsCount );
-
-	for ( int i = 1; i < argc; ++i )
-	{
-		if ( selectedPlugin == -1 )
-		{
-			selectedPlugin = selectPlugin( plugins, pluginsCount, argv[i] );
-		}
-	}
-
-	ashSelectPlugin( selectPlugin );
-
-	// Now write classic Vulkan code.
-	// ...
-	//
-}
+```bash
+VK_ICD_FILENAMES=/path/to/Ashes/binaries/amd64/Release/lib/ashesGlRenderer_icd.json \
+VK_LOADER_LAYERS_DISABLE="VK_LAYER_MESA_device_select" \
+zeditor --foreground
 ```
 
-## Building Ashes from source
+A convenience wrapper (`ashes-run <app> [args...]`) that sets this up for any
+Vulkan application is used during development but lives outside the repo.
 
-Ashes relies on CMake as project generator.
-The easiest way to build it is to use the presets already defined:
-- dev-msvc: Visual Studio build, you need to provide the necessary libraries.
-- dev-ninja-debug, dev-ninja-release]: Ninja build, you need to provide the necessary libraries.
-- dev-vcpkg-msvc: Visual Studio build, using vcpkg to fetch the dependencies.
-- dev-vcpkg-ninja-debug, dev-vcpkg-ninja-release]: Ninja build, using vcpkg to fetch the dependencies.
+To confirm an app is actually going through Ashes, check that the enumerated
+device name carries the `(gl)` suffix, e.g.
+`GeForce 820M/PCIe/SSE2 (gl)` from `vulkaninfo`.
 
-## Contact
+## License
 
-You can reach me on the Discord server dedicated to my projects: [DragonJoker's Lair](https://discord.gg/yVmaAvQ)
-
-## Validation
-
-Ashes is validated using Sascha Willems' Vulkan examples repository.  
-I've forked it, to be able to test the drivers.
-
-## Test applications
-
-These applications are used to validate the basic functionalities of the ashespp library.
-
-### [Device creation](test/01-DeviceCreation/)
-
-Most basic example, initialises the logical device.
-
-### [Swapchain creation](test/02-SwapChainCreation/)
-<img src="./screenshots/02.png" height="72px" align="right">
-
-Another simple test, checking that swapchain creation succeeds.
-
-### [Vertex layout](test/03-VertexLayout/)
-<img src="./screenshots/03.png" height="72px" align="right">
-
-Tests vertex layouts, by displaying a coloured rectangle.
-
-### [Staging buffer](test/04-StagingBuffer/)
-<img src="./screenshots/04.png" height="72px" align="right">
-
-Tests transfers to VRAM using staging buffers.
-
-### [Texture 1D](test/05-Texture1D/)
-<img src="./screenshots/05.png" height="72px" align="right">
-
-Tests texture 1D load and display.
-
-### [Texture 2D](test/06-Texture2D/)
-<img src="./screenshots/06.png" height="72px" align="right">
-
-Tests texture 2D load and display.
-
-### [Texture 3D](test/07-Texture3D/)
-<img src="./screenshots/07.png" height="72px" align="right">
-
-Demonstrates load and display of a 3D texture.
-
-### [Texture Cube](test/08-TextureCube/)
-<img src="./screenshots/08.png" height="72px" align="right">
-
-Loads a cube texture and displays it as a skybox.
-
-### [Texture Buffer](test/09-TextureBuffer/)
-<img src="./screenshots/09.png" height="72px" align="right">
-
-Tests texture buffer load and display.
-
-### [Compressed Texture 2D](test/10-CompressedTexture2D/)
-<img src="./screenshots/17.png" height="72px" align="right">
-
-Tests loading a texture 2D, compressed in either BC3, ASTC 8x8 or ETC2, depending on support by the rendering API.
-
-### [Compressed Texture 2D Array](test/11-CompressedTexture2DArray/)
-<img src="./screenshots/11.png" height="72px" align="right">
-
-Tests loading a texture 2D array, compressed in either BC3, ASTC 8x8 or ETC2, depending on support by the rendering API.
-
-### [Texture 2D Mipmaps](test/12-Texture2DMipmaps/)
-<img src="./screenshots/12.png" height="72px" align="right">
-
-Tests loading a texture 2D and its mipmap levels from a file.
-
-### [Texture 2D Mipmaps Generation](test/13-TextureMipmapGeneration/)
-<img src="./screenshots/13.png" height="72px" align="right">
-
-Tests loading a texture 2D from a file, and generating its mipmaps from level 0.
-
-### [Uniform Buffers](test/14-UniformBuffers/)
-<img src="./screenshots/14.png" height="72px" align="right">
-
-Tests the usage of uniform buffers.
-
-### [Push Constants](test/15-PushConstants/)
-<img src="./screenshots/15.png" height="72px" align="right">
-
-Demonstrates the use of push constants, by displaying two cubes with different colour modifiers, stored in push constants.
-
-### [Render to Cube](test/16-RenderToCube/)
-<img src="./screenshots/16.png" height="72px" align="right">
-
-Tests render to cube, by taking an equirectangular texture, and loading it into a skybox.
-
-### [Frame Buffer](test/17-FrameBuffer/)
-<img src="./screenshots/17.png" height="72px" align="right">
-
-Tests frame buffers, and index buffers too.
-
-### [Spinning cube](test/18-SpinningCube/)
-<img src="./screenshots/18.png" height="72px" align="right">
-
-Tests depth buffer, depth test, and multiple uniform buffers.
-
-### [Instantiation](test/19-Instantiation/)
-<img src="./screenshots/19.png" height="72px" align="right">
-
-Tests hardware instantiation, by rendering 1'000'000 cubes.
-
-### [Compute Pipeline](test/20-ComputePipeline/)
-<img src="./screenshots/20.png" height="72px" align="right">
-
-Tests Compute pipeline, by processing the output of the PushConstants sample to add a graphical effect.
-
-### [Dynamic Uniform Buffers](test/21-DynamicUniformBuffer/)
-<img src="./screenshots/21.png" height="72px" align="right">
-
-Takes the push constant test case and uses dynamic buffer descriptor instead of multiple descriptors.
-
-### [Specialisation Constants](test/22-SpecialisationConstants/)
-<img src="./screenshots/22.png" height="72px" align="right">
-
-Tests the specialisation constants in Vulkan (matching them with uniforms in OpenGL renderers).
-
-### [SPIR-V Specialisation Constants](test/23-SPIRVSpecialisationConstants/)
-<img src="./screenshots/23.png" height="72px" align="right">
-
-Tests the specialisation constants in Vulkan and OpenGL renderers (as long as they support SPIRV shaders).
-
-### [Bloom](test/24-Bloom/)
-<img src="./screenshots/24.png" height="72px" align="right">
-
-Bloom implementation using downscale through mipmaps.
-
-
-## Sample applications
-
-#### Sample apps to implement
-- Compute particle system.
-
-These applications use the library in a more complex way, closer to what would be done within an engine.
-
-### [Object Loading](samples/01-ObjectLoading/)
-<img src="./screenshots/s01.png" height="72px" align="right">
-
-Loads an object, with textures, and displays it.
-
-### [Lighting](samples/02-Lighting/)
-<img src="./screenshots/s02.png" height="72px" align="right">
-
-Applies lights to the previously loaded object.
-
-### [Normal Mapping](samples/03-NormalMapping/)
-<img src="./screenshots/s03.png" height="72px" align="right">
-
-Applies normal mapping.
-
-### [Deferred Rendering](samples/04-DeferredRendering/)
-<img src="./screenshots/s04.png" height="72px" align="right">
-
-Deferred rendering implementation for opaque objects
-
-### [Billboards](samples/05-Billboards/)
-<img src="./screenshots/s05.png" height="72px" align="right">
-
-Billboards sample.
+Same as upstream Ashes. See the [LICENSE](LICENSE) file.
