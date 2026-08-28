@@ -1,6 +1,6 @@
 # Ashes — fork for running Zed over OpenGL
 
-This is a fork of **[Ashes](https://github.com/DragonJoker/Ashes)** by
+This is a good faith fork of **[Ashes](https://github.com/DragonJoker/Ashes)** by
 [@DragonJoker](https://github.com/DragonJoker) and contributors.
 
 For everything about the project itself — what Ashes is, the full renderer/API
@@ -8,32 +8,40 @@ documentation, the build presets, the test and sample applications, and the
 validation setup — please read the **[upstream README](https://github.com/DragonJoker/Ashes/blob/master/README.md)**.
 
 All credit for Ashes goes to its original authors and maintainers. Ashes is a
-genuinely impressive piece of work: a drop-in Vulkan ICD that transparently
-translates Vulkan to OpenGL (3.3–4.6) or Direct3D 11. This fork would not exist
+genuinely impressive piece of work. This fork would not exist
 without their effort, and the fixes here are small, targeted patches on top of
 that foundation. Thank you.
+
+## AI Disclosure
+All the non-upstream contributions to this branch are 100% AI generated. The only part with *some* human stupidity is this README. I do not possess
+the skill or knowledge to review or write graphics code, or maintain the changes made by AI in this project, without AI's help. I haven't handwritten any C++ in the last 8 years.
+
+## High level feedback loop
+Along with the Ashes source, the agent was provided with:
+1. [Zed](https://github.com/zed-industries/zed) and [`wgpu`](https://github.com/gfx-rs/wgpu) sources
+2. Some scripts to kill, launch and screenshot a Zed window
+3. A set of tests to execute on the Zed UI, via xdotool
+
+Given a problem, the agent made changes, built, launched Zed, inspected logs/screenshot, interacted if necessary. Until I stopped complaining.
 
 ---
 
 ## Why this fork exists
 
-I wanted to run the [Zed](https://zed.dev) editor on an old laptop whose GPU
-(GeForce 820M) is stuck on the legacy **NVIDIA 390** driver, which never got a
-usable Vulkan implementation. Zed's renderer (GPUI, on top of `wgpu`) requires
-Vulkan. On this machine the only Vulkan path is `llvmpipe` (CPU software
-rasterization), which is too slow to be pleasant.
+I wanted to run the [Zed](https://zed.dev) editor on my potato laptop Dell Inspiron 3542,
+whose GPU (GeForce 820M) is stuck on the legacy **NVIDIA 390** driver, which never got a
+usable Vulkan implementation. Zed's Linux renderer (GPUI, on top of `wgpu`) has an OpenGL
+backend, but I never could even get it to detect 820M as a supported card, nay run the app.
 
-Ashes' OpenGL renderer is the perfect bridge: the 390 driver exposes a complete
-**OpenGL 4.6** stack, so routing Zed's Vulkan calls through Ashes lets the GPU do
-the work. Out of the box, though, Zed exercised several code paths in the GL
+Later, I accidentally stumbled upon Ashes from [Vulkan porting page](https://vulkan.org/porting), which struck me as a the last resort to try. Google helped me understand how to build the project, resulting in a library which segfaulted `vkcube`.
+
+According to AI, out of the box, Zed exercised several code paths in the Ashes GL
 renderer that hadn't been hit before (GPUI's SDF-based quad/path shaders, its R8
 icon atlases, multi-window popups). Each surfaced a rendering bug or a
 driver-specific quirk. This fork collects the fixes needed to make Zed not just
-launch, but render and behave correctly.
+launch, render and more or less** behave correctly on Ashes 
 
-The changes are deliberately conservative and Ashes-side only — the goal is to
-keep Ashes a faithful, app-agnostic Vulkan→GL translator, not to special-case
-Zed.
+** I am not a good manual tester.
 
 ## Test machine
 
@@ -102,7 +110,7 @@ See the individual commit messages for the full root-cause analysis of each.
 
 ## Building
 
-Follow the upstream build instructions. On this machine:
+Follow the upstream build instructions. On my machine, I/AI used:
 
 ```bash
 cmake --preset dev-ninja-release -B build/release \
@@ -126,9 +134,6 @@ VK_ICD_FILENAMES=/path/to/Ashes/binaries/amd64/Release/lib/ashesGlRenderer_icd.j
 VK_LOADER_LAYERS_DISABLE="VK_LAYER_MESA_device_select" \
 zeditor --foreground
 ```
-
-A convenience wrapper (`ashes-run <app> [args...]`) that sets this up for any
-Vulkan application is used during development but lives outside the repo.
 
 To confirm an app is actually going through Ashes, check that the enumerated
 device name carries the `(gl)` suffix, e.g.
