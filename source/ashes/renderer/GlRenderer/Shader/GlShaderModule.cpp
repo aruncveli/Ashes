@@ -718,6 +718,121 @@ namespace ashes::gl
 			shader.insert( eol + 1u, redecl );
 		}
 
+		// GPUI renders filled/stroked paths (e.g. text-selection highlights, which use
+		// gpui::PathBuilder::fill) in two passes:
+		//   1) a rasterization pass that draws the path shape into an offscreen,
+		//      screen-sized intermediate texture (fs_path_rasterization), and
+		//   2) a composite pass (fs_path) that samples that intermediate texture back onto
+		//      the screen using texture coordinates derived from the top-origin screen
+		//      position (`screen_position / viewport_size`).
+		//
+		// On real Vulkan, framebuffers are top-origin, so the intermediate texture stores
+		// row 0 = top of screen and the composite's top-origin sampling lines up. Ashes,
+		// however, renders into GL's bottom-left-origin framebuffers (viewport Y is
+		// inverted so on-screen output is upright). That inversion also applies to the
+		// offscreen rasterization pass, so the intermediate texture ends up stored
+		// bottom-origin in GL memory. The composite pass still samples it with a top-origin
+		// V coordinate, so the sampled path is vertically mirrored: text selections (and
+		// any other filled/stroked path) render flipped — the blue selection background
+		// appears at the wrong vertical position and "grows upward" as the selection
+		// extends downward.
+		//
+		// Uploaded textures (glyph/icon atlases) are unaffected: their data is stored
+		// top-origin by vkCmdCopyBufferToImage and sampled with atlas-space coords, so they
+		// already match. The mismatch is specific to *rendered* intermediate textures that
+		// are sampled with screen-space V coords, i.e. the path composite.
+		//
+		// Fix: flip the V of the sampled coordinate in the path composite shader. It is
+		// detected structurally to avoid touching any other textured shader: the composite
+		// is the *only* fragment shader whose entire body is a single `texture()` sample
+		// (no branches, no SDF/coverage math, no derivatives). We therefore require exactly
+		// one texture() call and the absence of `if (`, `clamp`, `lessThan` and `dFd`.
+		static void doReworkPathCompositeVFlip( std::string & shader )
+		{
+			// Count texture() calls; the composite has exactly one.
+			size_t texCount = 0u;
+			for ( size_t p = shader.find( "texture(" );
+				p != std::string::npos;
+				p = shader.find( "texture(", p + 1u ) )
+			{
+				++texCount;
+			}
+
+			if ( texCount != 1u )
+			{
+				return;
+			}
+
+			// Exclude any shader with branching / SDF-coverage / derivative logic; those are
+			// the rasterization pass, sprite/glyph shaders, or SDF quads, not the composite.
+			if ( shader.find( "if (" ) != std::string::npos
+				|| shader.find( "clamp" ) != std::string::npos
+				|| shader.find( "lessThan" ) != std::string::npos
+				|| shader.find( "dFd" ) != std::string::npos )
+			{
+				return;
+			}
+
+			// Locate the single texture(sampler, coord) call and rewrite its coordinate
+			// argument to sample with a flipped V: vec2((coord).x, 1.0 - (coord).y).
+			auto texPos = shader.find( "texture(" );
+			auto argOpen = texPos + std::string( "texture(" ).size() - 1u; // index of '('
+			auto commaPos = shader.find( ',', argOpen );
+
+			if ( commaPos == std::string::npos )
+			{
+				return;
+			}
+
+			// Find the matching close paren of the texture( ... ) call.
+			int depth = 0;
+			size_t closePos = std::string::npos;
+
+			for ( size_t i = argOpen; i < shader.size(); ++i )
+			{
+				if ( shader[i] == '(' )
+				{
+					++depth;
+				}
+				else if ( shader[i] == ')' )
+				{
+					--depth;
+
+					if ( depth == 0 )
+					{
+						closePos = i;
+						break;
+					}
+				}
+			}
+
+			if ( closePos == std::string::npos )
+			{
+				return;
+			}
+
+			std::string coordExpr = shader.substr( commaPos + 1u, closePos - ( commaPos + 1u ) );
+
+			while ( !coordExpr.empty() && ( coordExpr.front() == ' ' || coordExpr.front() == '\t' ) )
+			{
+				coordExpr.erase( coordExpr.begin() );
+			}
+
+			while ( !coordExpr.empty() && ( coordExpr.back() == ' ' || coordExpr.back() == '\t' ) )
+			{
+				coordExpr.pop_back();
+			}
+
+			// Idempotent guard: don't re-wrap if already flipped.
+			if ( coordExpr.rfind( "vec2((", 0 ) == 0 && coordExpr.find( "1.0 - (" ) != std::string::npos )
+			{
+				return;
+			}
+
+			std::string flipped = " vec2((" + coordExpr + ").x, 1.0 - (" + coordExpr + ").y)";
+			shader.replace( commaPos + 1u, closePos - ( commaPos + 1u ), flipped );
+		}
+
 		template< typename CompileT >
 		static VkResult compileChecked( CompileT comp )
 		{
@@ -806,6 +921,12 @@ namespace ashes::gl
 					// otherwise leaves gl_FragCoord.y bottom-origin and shifts SDF-based
 					// primitive edges (e.g. GPUI menu/popup borders) by ~1px.
 					doReworkFragCoordOrigin( result );
+
+					// GPUI renders filled/stroked paths (text-selection highlights, etc.)
+					// via an offscreen intermediate texture that Ashes stores bottom-origin
+					// (GL) while the composite pass samples it with a top-origin V. Flip the
+					// composite's sampled V so selections/paths aren't vertically mirrored.
+					doReworkPathCompositeVFlip( result );
 
 					// Fix SSBO struct member ordering to match SPIR-V Offset decorations.
 					// SPIRV-Cross emits struct members in declaration order, but the NVIDIA GLSL
