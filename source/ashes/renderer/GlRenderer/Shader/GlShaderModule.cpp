@@ -117,30 +117,6 @@ namespace ashes::gl
 					, shaderName );
 				!compiled || !compilerLog.empty() )
 			{
-				if ( !compiled )
-				{
-					std::cerr << "[Ashes] Shader compile FAILED: " << compilerLog << std::endl;
-					// Parse error line number and dump surrounding lines
-					int errorLine = 0;
-					if ( auto paren = compilerLog.find('('); paren != std::string::npos )
-					{
-						errorLine = std::atoi( compilerLog.c_str() + paren + 1 );
-					}
-					if ( errorLine > 0 )
-					{
-						std::istringstream iss( source );
-						std::string line;
-						int lineNum = 0;
-						while ( std::getline( iss, line ) )
-						{
-							++lineNum;
-							if ( lineNum >= errorLine - 3 && lineNum <= errorLine + 3 )
-							{
-								std::cerr << lineNum << ": " << line << std::endl;
-							}
-						}
-					}
-				}
 				std::stringstream stream;
 
 				if ( !compilerLog.empty() )
@@ -908,7 +884,10 @@ namespace ashes::gl
 				}
 				catch ( spirv_cross::CompilerError & e )
 				{
-					std::cerr << "[Ashes] SPIRV-Cross error: " << e.what() << std::endl;
+					reportError( shaderModule
+						, VK_ERROR_INITIALIZATION_FAILED
+						, "SPIRV-Cross"
+						, e.what() );
 					vkres = VK_ERROR_INITIALIZATION_FAILED;
 				}
 				if ( vkres == VK_SUCCESS )
@@ -1312,12 +1291,6 @@ namespace ashes::gl
 			|| !linkerLog.empty()
 			|| !validated )
 		{
-			if ( !usable )
-			{
-				std::cerr << "[Ashes] Shader link FAILED: " << linkerLog
-					<< " linked=" << linked << " attached=" << attached
-					<< " modulesCount=" << modulesCount << std::endl;
-			}
 			std::stringstream stream;
 
 			if ( attached != modulesCount )

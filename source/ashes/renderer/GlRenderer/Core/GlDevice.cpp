@@ -589,14 +589,7 @@ namespace ashes::gl
 				auto * surfCtx = get( m_instance )->getSurfaceContext();
 				if ( surfCtx && surfCtx != m_currentContext )
 				{
-					std::cerr << "[Ashes] Device::link: switching context from "
-						<< m_currentContext << " to " << surfCtx << std::endl;
 					m_currentContext = surfCtx;
-				}
-				else
-				{
-					std::cerr << "[Ashes] Device::link: NOT switching (surfCtx="
-						<< surfCtx << " current=" << m_currentContext << ")" << std::endl;
 				}
 			}
 

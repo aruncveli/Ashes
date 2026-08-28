@@ -20,8 +20,6 @@ extern "C" unsigned int glGetError( void );
 extern "C" void glGetIntegerv( unsigned int pname, int* data );
 extern "C" int glGetUniformLocation( unsigned int program, const char* name );
 extern "C" void glUniform1i( int location, int v0 );
-extern "C" int g_frameDrawCount;
-int g_frameDrawCount = 0;
 
 using ashes::operator==;
 using ashes::operator!=;
@@ -715,7 +713,6 @@ namespace ashes::gl
 	void apply( ContextLock const & context
 		, CmdDrawIndexed const & cmd )
 	{
-		++g_frameDrawCount;
 		glLogCall( context
 			, glDrawElementsInstancedBaseVertex
 			, cmd.mode
