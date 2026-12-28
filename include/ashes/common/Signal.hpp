@@ -8,8 +8,10 @@ See LICENSE file in root folder
 
 #include <cassert>
 #include <functional>
+#include <limits>
 #include <set>
 #include <map>
+#include <stdexcept>
 
 #pragma warning( push )
 #pragma warning( disable: 4365 )
@@ -177,7 +179,15 @@ namespace ashes
 		*/
 		my_connection connect( Function function )
 		{
-			uint32_t index = uint32_t( m_slots.size() ) + 1u;
+			uint32_t index = 1u;
+			while ( m_slots.find( index ) != m_slots.end() )
+			{
+				if ( index == std::numeric_limits< uint32_t >::max() )
+				{
+					throw std::overflow_error{ "Signal connection limit reached" };
+				}
+				++index;
+			}
 			m_slots.emplace( index, function );
 			return my_connection{ index, *this };
 		}

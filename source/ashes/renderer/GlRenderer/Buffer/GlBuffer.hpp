@@ -47,6 +47,8 @@ namespace ashes::gl
 			return m_device;
 		}
 
+		BufferDestroySignal onDestroy;
+
 	private:
 		void setInternal( uint32_t v )noexcept
 		{

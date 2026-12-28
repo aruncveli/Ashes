@@ -190,6 +190,10 @@ namespace ashes::gl
 	using VboBindings = std::map< uint32_t, BufferObjectBinding >;
 	using IboBinding = Optional< BufferObjectBinding >;
 
+	using BufferDestroyFunc = std::function< void( VkBuffer ) >;
+	using BufferDestroySignal = Signal< BufferDestroyFunc >;
+	using BufferDestroyConnection = SignalConnection< BufferDestroySignal >;
+
 	using DeviceMemoryDestroyFunc = std::function< void( GLuint ) >;
 	using DeviceMemoryDestroySignal = Signal< DeviceMemoryDestroyFunc >;
 	using DeviceMemoryDestroyConnection = SignalConnection< DeviceMemoryDestroySignal >;

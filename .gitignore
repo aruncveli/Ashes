@@ -27,25 +27,32 @@ source/premake5.exe
 imgui.ini
 
 zed-1.*
-wgpu-trunk
+reference/wgpu-trunk
+/rune/
+/apps/*/rune-*/
 
-# Session/debug files (Zed testing)
+# Session/debug files (per-app under apps/<target>/)
 CMakeCache.txt
 CMakeFiles/
 atlas-test/
-out.png
 vcpkg-manifest-install.log
+all_changes.patch
+out.png
 zed_stderr.log
 zed_stdout.log
 zed-editor.trace
-kill_zed.sh
-launch_zed.sh
-launch_zed_native.sh
-screenshot_zed.sh
-test_zed.sh
-download-zed-source.sh
-summary.md
-next.md
 AGENTS.md
-zed-ui-tests.md
-all_changes.patch
+apps/ACTIVE
+apps/*/artifacts/
+apps/*/sources/
+apps/*/AGENTS.md
+apps/*/summary.md
+apps/*/next.md
+apps/*/*-ui-tests.md
+apps/*/ui-tests.md
+
+# Per-target local helper scripts
+apps/*/scripts/
+
+# Keep the new-target skeleton visible
+!apps/_template/**

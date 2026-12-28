@@ -33,6 +33,10 @@ namespace ashes::gl
 			, m_texture->getTarget()
 			, m_boundName );
 
+		GLint unpackBuffer = 0;
+		glLogCall( context, glGetIntegerv, GlValueName( 0x88EF ), &unpackBuffer );
+		glLogCall( context, glBindBuffer, GL_BUFFER_TARGET_PIXEL_UNPACK, 0u );
+
 		switch ( m_texture->getTarget() )
 		{
 		case GL_TEXTURE_1D:
@@ -78,6 +82,22 @@ namespace ashes::gl
 			break;
 		}
 
+		if ( m_texture->getSamples() == VK_SAMPLE_COUNT_1_BIT
+			&& ( isSIntFormat( m_texture->getFormatVk() ) || isUIntFormat( m_texture->getFormatVk() ) ) )
+		{
+			// Integer textures are incomplete with OpenGL's default linear filters.
+			glLogCall( context
+				, glTexParameteri
+				, m_texture->getTarget()
+				, GL_SAMPLER_PARAMETER_MIN_FILTER
+				, GLint( GL_FILTER_NEAREST ) );
+			glLogCall( context
+				, glTexParameteri
+				, m_texture->getTarget()
+				, GL_SAMPLER_PARAMETER_MAG_FILTER
+				, GLint( GL_FILTER_NEAREST ) );
+		}
+
 		if ( hasTextureStorage( device ) )
 		{
 			int levels = 0;
@@ -115,11 +135,9 @@ namespace ashes::gl
 				, m_texture->getTarget()
 				, GL_TEX_PARAMETER_MAX_LEVEL
 				, std::max( 0, GLint( m_texture->getMipLevels() ) - 1 ) );
-			glLogCall( context
-				, glGenerateMipmap
-				, m_texture->getTarget() );
 		}
 
+		glLogCall( context, glBindBuffer, GL_BUFFER_TARGET_PIXEL_UNPACK, GLuint( unpackBuffer ) );
 		glLogCall( context
 			, glBindTexture
 			, m_texture->getTarget()
@@ -262,12 +280,10 @@ namespace ashes::gl
 		}
 		else
 		{
-			intptr_t offset = 0;
 			auto width = m_texture->getDimensions().width;
 
 			for ( uint32_t level = 0u; level < m_texture->getMipLevels(); ++level )
 			{
-				auto bufSize = ashes::getSize( VkExtent3D{ width, 1u, 1u }, m_texture->getFormatVk(), level );
 				glLogCall( context
 					, glTexImage1D
 					, m_texture->getTarget()
@@ -277,9 +293,8 @@ namespace ashes::gl
 					, 0
 					, m_texture->getUnpackFormat()
 					, m_texture->getUnpackType()
-					, getBufferOffset( offset ) );
-				width >>= 1u;
-				offset += bufSize;
+					, nullptr );
+				width = std::max( 1u, width >> 1u );
 			}
 		}
 	}
@@ -322,26 +337,26 @@ namespace ashes::gl
 		}
 		else
 		{
-			intptr_t offset = 0;
 			auto width = m_texture->getDimensions().width;
 
 			for ( uint32_t level = 0u; level < m_texture->getMipLevels(); ++level )
 			{
-				auto bufSize = ashes::getSize( VkExtent3D{ width, height, 1u }, m_texture->getFormatVk(), level );
 				glLogCall( context
 					, glTexImage2D
 					, m_texture->getTarget()
 					, GLint( level )
 					, m_texture->getInternalFormat()
-					, GLsizei( m_texture->getDimensions().width )
+					, GLsizei( width )
 					, GLsizei( height )
 					, 0
 					, m_texture->getUnpackFormat()
 					, m_texture->getUnpackType()
-					, getBufferOffset( offset ) );
-				width >>= 1u;
-				height >>= 1u;
-				offset += bufSize;
+					, nullptr );
+				width = std::max( 1u, width >> 1u );
+				if ( m_texture->getTarget() != GL_TEXTURE_1D_ARRAY )
+				{
+					height = std::max( 1u, height >> 1u );
+				}
 			}
 		}
 	}
@@ -379,17 +394,16 @@ namespace ashes::gl
 					, GlTextureType( GL_TEXTURE_CUBE_POSITIVE_X + face )
 					, GLint( level )
 					, m_texture->getInternalFormat()
-					, GLsizei( m_texture->getDimensions().width )
-					, GLsizei( m_texture->getDimensions().height )
+					, GLsizei( width )
+					, GLsizei( height )
 					, 0
 					, m_texture->getUnpackFormat()
 					, m_texture->getUnpackType()
-					, getBufferOffset( offset ) );
-				offset += bufSize;
+					, nullptr );
 			}
 
-			width >>= 1u;
-			height >>= 1u;
+			width = std::max( 1u, width >> 1u );
+			height = std::max( 1u, height >> 1u );
 		}
 	}
 
@@ -435,29 +449,29 @@ namespace ashes::gl
 		}
 		else
 		{
-			intptr_t offset = 0;
 			auto width = m_texture->getDimensions().width;
 			auto height = m_texture->getDimensions().height;
 
 			for ( uint32_t level = 0u; level < m_texture->getMipLevels(); ++level )
 			{
-				auto bufSize = ashes::getSize( VkExtent3D{ width, height, depth }, m_texture->getFormatVk(), level );
 				glLogCall( context
 					, glTexImage3D
 					, m_texture->getTarget()
 					, GLint( level )
 					, m_texture->getInternalFormat()
-					, GLsizei( m_texture->getDimensions().width )
-					, GLsizei( m_texture->getDimensions().height )
+					, GLsizei( width )
+					, GLsizei( height )
 					, GLsizei( depth )
 					, 0
 					, m_texture->getUnpackFormat()
 					, m_texture->getUnpackType()
-					, getBufferOffset( offset ) );
-				width >>= 1u;
-				height >>= 1u;
-				depth >>= 1u;
-				offset += bufSize;
+					, nullptr );
+				width = std::max( 1u, width >> 1u );
+				height = std::max( 1u, height >> 1u );
+				if ( m_texture->getTarget() == GL_TEXTURE_3D )
+				{
+					depth = std::max( 1u, depth >> 1u );
+				}
 			}
 		}
 	}

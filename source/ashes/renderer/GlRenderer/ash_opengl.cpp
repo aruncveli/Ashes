@@ -2236,9 +2236,17 @@ namespace ashes::gl
 	{
 		auto result = get( swapchain )->acquireNextImage( *pImageIndex );
 
-		if ( result == VK_SUCCESS && fence )
+		if ( result == VK_SUCCESS )
 		{
-			get( fence )->signal();
+			if ( semaphore )
+			{
+				get( semaphore )->signal( get( device )->getContext() );
+			}
+
+			if ( fence )
+			{
+				get( fence )->signal();
+			}
 		}
 
 		return result;

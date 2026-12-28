@@ -468,24 +468,49 @@ namespace ashes::gl
 		};
 
 		static void adjust( MocVkViewport & value
-			, VkExtent2D const & renderArea )
+			, VkExtent2D const & renderArea
+			, bool swapchain )
 		{
-			auto vkbottom = value.y + value.h;
-			value.y = float( renderArea.height ) - vkbottom;
+			if ( value.h < 0.0f )
+			{
+				value.y = swapchain ? float( renderArea.height ) - value.y : value.y + value.h;
+				value.h = -value.h;
+			}
+			else if ( swapchain )
+			{
+				value.y = float( renderArea.height ) - ( value.y + value.h );
+			}
 		}
 
 		static void adjust( ashes::ArrayView< MocVkViewport > const & values
-			, VkExtent2D const & renderArea )
+			, VkExtent2D const & renderArea
+			, bool swapchain )
 		{
 			for ( auto & value : values )
 			{
-				adjust( value, renderArea );
+				adjust( value, renderArea, swapchain );
 			}
 		}
 
 		static VkViewport adjust( VkViewport const & value
-			, VkExtent2D const & renderArea )
+			, VkExtent2D const & renderArea
+			, bool swapchain )
 		{
+			if ( value.height < 0.0f )
+			{
+				return
+				{
+					value.x, swapchain ? float( renderArea.height ) - value.y : value.y + value.height,
+					value.width, -value.height,
+					value.minDepth, value.maxDepth,
+				};
+			}
+
+			if ( !swapchain )
+			{
+				return value;
+			}
+
 			auto vkbottom = value.y + std::min( value.height, float( renderArea.height ) );
 			return
 			{
@@ -496,14 +521,15 @@ namespace ashes::gl
 		}
 
 		static VkViewportArray adjust( ArrayView< VkViewport const > const & values
-			, VkExtent2D const & renderArea )
+			, VkExtent2D const & renderArea
+			, bool swapchain )
 		{
 			VkViewportArray result;
 			result.reserve( values.size() );
 
 			for ( auto & value : values )
 			{
-				result.push_back( adjust( value, renderArea ) );
+				result.push_back( adjust( value, renderArea, swapchain ) );
 			}
 
 			return result;
@@ -583,7 +609,7 @@ namespace ashes::gl
 									CmdApplyViewports & oldCmd = map< OpType::eApplyViewports >( *pCmd );
 									ctxt::adjust( ashes::makeArrayView( reinterpret_cast< ctxt::MocVkViewport * >( oldCmd.viewports.data() )
 										, reinterpret_cast< ctxt::MocVkViewport * >( oldCmd.viewports.data() ) + oldCmd.count )
-										, stack.m_renderArea );
+										, stack.m_renderArea, stack.isRtot() );
 								}
 							} );
 					}
@@ -591,7 +617,7 @@ namespace ashes::gl
 					{
 						list.push_back( makeCmd< OpType::eApplyViewports >( firstViewport
 							, uint32_t( viewports.size() )
-							, ctxt::adjust( viewports, m_renderArea ) ) );
+							, ctxt::adjust( viewports, m_renderArea, isRtot() ) ) );
 					}
 
 					list.push_back( makeCmd< OpType::eApplyDepthRanges >( firstViewport
@@ -611,14 +637,14 @@ namespace ashes::gl
 							if ( map( it, plist[index].end(), pCmd ) )
 							{
 								assert( pCmd->op.type == OpType::eApplyViewport );
-								CmdApplyViewport const & oldCmd = map< OpType::eApplyViewport >( *pCmd );
-								ctxt::adjust( oldCmd.viewport, stack.m_renderArea );
+								CmdApplyViewport & oldCmd = map< OpType::eApplyViewport >( *pCmd );
+								oldCmd.viewport = ctxt::adjust( oldCmd.viewport, stack.m_renderArea, stack.isRtot() );
 							}
 						} );
 				}
 				else
 				{
-					list.push_back( makeCmd< OpType::eApplyViewport >( ctxt::adjust( viewports.front(), m_renderArea ) ) );
+					list.push_back( makeCmd< OpType::eApplyViewport >( ctxt::adjust( viewports.front(), m_renderArea, isRtot() ) ) );
 				}
 			}
 			else if ( m_renderArea == VkExtent2D{ ~0u, ~0u } )

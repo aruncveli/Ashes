@@ -12,6 +12,7 @@ See LICENSE file in root folder.
 
 #include "ashesgl_api.hpp"
 
+#include <cstdlib>
 #include <iostream>
 
 namespace ashes::gl
@@ -260,6 +261,18 @@ namespace ashes::gl
 		if ( !isEmpty() )
 		{
 			doCreateFramebuffer();
+
+			if ( std::getenv( "ASHES_DEBUG_RENDER" ) && hasSwapchainImage() )
+			{
+				std::cerr << "[Ashes framebuffer] id=" << m_internal;
+				for ( auto const & attach : m_renderableAttaches )
+				{
+					std::cerr << " attachment=" << attach.referenceIndex
+						<< " texture=" << attach.object
+						<< " original=" << attach.originalObject;
+				}
+				std::cerr << std::endl;
+			}
 		}
 
 		registerObject( m_device, *this );

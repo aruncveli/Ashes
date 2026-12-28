@@ -47,9 +47,11 @@ See LICENSE file in root folder.
 
 #include "ashesgl_api.hpp"
 
+#include <cstdlib>
+#include <iostream>
+
 namespace ashes::gl
 {
-
 	namespace queue
 	{
 		static void applyCmd( ContextLock const & lock, Command const & cmd )
@@ -157,6 +159,9 @@ namespace ashes::gl
 				break;
 			case OpType::eClearTexColorUI:
 				apply( lock, map< OpType::eClearTexColorUI >( cmd ) );
+				break;
+			case OpType::eClearTexSubColor:
+				apply( lock, map< OpType::eClearTexSubColor >( cmd ) );
 				break;
 			case OpType::eClearTexDepth:
 				apply( lock, map< OpType::eClearTexDepth >( cmd ) );
@@ -517,6 +522,23 @@ namespace ashes::gl
 
 			for ( auto & value : values )
 			{
+				if ( std::getenv( "ASHES_DEBUG_RENDER" ) )
+				{
+					static uint32_t submitTraceCount = 0u;
+					if ( submitTraceCount < 64u )
+					{
+						std::cerr << "[Ashes submit] waits=" << value.waitSemaphoreCount
+							<< " signals=" << value.signalSemaphoreCount
+							<< " commandBuffers=" << value.commandBufferCount << std::endl;
+						++submitTraceCount;
+					}
+				}
+
+				for ( auto semaphore : makeArrayView( value.pWaitSemaphores, value.waitSemaphoreCount ) )
+				{
+					get( semaphore )->wait( context );
+				}
+
 				for ( auto commandBuffer : makeArrayView( value.pCommandBuffers, value.commandBufferCount ) )
 				{
 					auto const & glCommandBuffer = *get( commandBuffer );
@@ -526,6 +548,11 @@ namespace ashes::gl
 					applyBuffer( context, glCommandBuffer.getCmdsAfterSubmit() );
 					// Ensure compute writes are visible to subsequent draws
 					context->glMemoryBarrier( GLuint( 0xFFFFFFFF ) /*GL_ALL_BARRIER_BITS*/ );
+				}
+
+				for ( auto semaphore : makeArrayView( value.pSignalSemaphores, value.signalSemaphoreCount ) )
+				{
+					get( semaphore )->signal( context );
 				}
 			}
 
@@ -550,6 +577,20 @@ namespace ashes::gl
 	{
 		try
 		{
+			if ( std::getenv( "ASHES_DEBUG_RENDER" ) )
+			{
+				static uint32_t presentTraceCount = 0u;
+				if ( presentTraceCount < 8u )
+				{
+					std::cerr << "[Ashes queue present] waits=" << presentInfo.waitSemaphoreCount
+						<< " swapchains=" << presentInfo.swapchainCount << std::endl;
+					++presentTraceCount;
+				}
+			}
+
+			auto context = get( m_device )->getContext();
+			auto waitSemaphores = makeArrayView( presentInfo.pWaitSemaphores, presentInfo.waitSemaphoreCount );
+
 			if ( presentInfo.pResults )
 			{
 				auto itResult = presentInfo.pResults;
@@ -558,7 +599,7 @@ namespace ashes::gl
 					itSwapchain != presentInfo.pSwapchains + presentInfo.swapchainCount;
 					++itResult, ++itSwapchain )
 				{
-					*itResult = get( *itSwapchain )->present();
+					*itResult = get( *itSwapchain )->present( waitSemaphores );
 				}
 			}
 			else
@@ -567,8 +608,13 @@ namespace ashes::gl
 					itSwapchain != presentInfo.pSwapchains + presentInfo.swapchainCount;
 					++itSwapchain )
 				{
-					get( *itSwapchain )->present();
+					get( *itSwapchain )->present( waitSemaphores );
 				}
+			}
+
+			for ( auto semaphore : waitSemaphores )
+			{
+				get( semaphore )->reset( context );
 			}
 
 			return VK_SUCCESS;

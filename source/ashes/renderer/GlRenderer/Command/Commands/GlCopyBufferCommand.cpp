@@ -36,8 +36,9 @@ namespace ashes::gl
 				, srcBinding.getSize() ) );
 		}
 
+		auto & dstBinding = get( dst )->getMemoryBinding();
 		copybuf::adjustCopyInfo( srcBinding, copyInfo.srcOffset );
-		copybuf::adjustCopyInfo( get( dst )->getMemoryBinding(), copyInfo.dstOffset );
+		copybuf::adjustCopyInfo( dstBinding, copyInfo.dstOffset );
 
 		if ( copyInfo.size == WholeSize )
 		{
@@ -45,6 +46,8 @@ namespace ashes::gl
 				, get( dst )->getMemoryBinding().getSize() );
 		}
 
+		auto dstOffset = copyInfo.dstOffset;
+		auto dstSize = copyInfo.size;
 		list.push_back( makeCmd< OpType::eBindBuffer >( GL_BUFFER_TARGET_COPY_READ
 			, get( src )->getInternal() ) );
 		list.push_back( makeCmd< OpType::eBindBuffer >( GL_BUFFER_TARGET_COPY_WRITE
@@ -56,5 +59,11 @@ namespace ashes::gl
 			, 0u ) );
 		list.push_back( makeCmd< OpType::eBindBuffer >( GL_BUFFER_TARGET_COPY_READ
 			, 0u ) );
+		if ( dstBinding.isMapped() )
+		{
+			list.push_back( makeCmd< OpType::eDownloadMemory >( dstBinding.getParent()
+				, dstOffset
+				, dstSize ) );
+		}
 	}
 }

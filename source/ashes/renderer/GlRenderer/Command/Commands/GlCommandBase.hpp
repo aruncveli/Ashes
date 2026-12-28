@@ -60,6 +60,7 @@ namespace ashes::gl
 		eClearTexColorF,
 		eClearTexColorUI,
 		eClearTexColorSI,
+		eClearTexSubColor,
 		eClearTexDepth,
 		eClearTexDepthStencil,
 		eClearTexStencil,
@@ -1046,6 +1047,36 @@ namespace ashes::gl
 
 	void apply( ContextLock const & context
 		, CmdClearStencil const & cmd );
+
+	//*************************************************************************
+
+	template<>
+	struct alignas( uint64_t ) CmdT< OpType::eClearTexSubColor >
+	{
+		explicit CmdT( GLuint name, uint32_t mipLevel, VkOffset3D offset
+			, VkExtent3D extent, GlFormat format, GlType type, VkClearColorValue color )
+			: name{ name }
+			, mipLevel{ mipLevel }
+			, offset{ offset }
+			, extent{ extent }
+			, format{ format }
+			, type{ type }
+			, color{ color }
+		{
+		}
+
+		Command cmd{ makeCommand< CmdT >( OpType::eClearTexSubColor ) };
+		GLuint name;
+		uint32_t mipLevel;
+		VkOffset3D offset;
+		VkExtent3D extent;
+		GlFormat format;
+		GlType type;
+		VkClearColorValue color;
+	};
+	using CmdClearTexSubColor = CmdT< OpType::eClearTexSubColor >;
+
+	void apply( ContextLock const & context, CmdClearTexSubColor const & cmd );
 
 	//*************************************************************************
 
@@ -2881,13 +2912,15 @@ namespace ashes::gl
 			, uint32_t width
 			, uint32_t height
 			, GlFormat format
-			, GlType type )
+			, GlType type
+			, intptr_t offset )
 			: x{ x }
 			, y{ y }
 			, width{ width }
 			, height{ height }
 			, format{ format }
 			, type{ type }
+			, offset{ offset }
 		{
 		}
 
@@ -2898,6 +2931,7 @@ namespace ashes::gl
 		uint32_t height;
 		GlFormat format;
 		GlType type;
+		intptr_t offset;
 	};
 	using CmdReadPixels = CmdT< OpType::eReadPixels >;
 

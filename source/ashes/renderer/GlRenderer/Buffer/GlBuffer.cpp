@@ -27,6 +27,7 @@ namespace ashes::gl
 
 	Buffer::~Buffer()noexcept
 	{
+		onDestroy( get( this ) );
 		unregisterObject( m_device, *this );
 
 		if ( m_binding )

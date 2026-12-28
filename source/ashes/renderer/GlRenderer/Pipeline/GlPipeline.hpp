@@ -89,7 +89,7 @@ namespace ashes::gl
 		GLuint getCompProgram()const noexcept
 		{
 			assert( isCompute() );
-			return m_compPipeline->modules.front();
+			return m_compPipeline->program.program;
 		}
 
 		auto const & getInputAssemblyState()const noexcept
@@ -212,7 +212,7 @@ namespace ashes::gl
 		ShaderProgramPtr m_rtotPipeline{};
 		ShaderProgramPtr m_compPipeline{};
 		mutable std::vector< std::pair< size_t, GeometryBuffersPtr > > m_geometryBuffers;
-		mutable std::unordered_map< GLuint, DeviceMemoryDestroyConnection > m_connections;
+		mutable std::unordered_map< VkBuffer, BufferDestroyConnection > m_connections;
 		mutable std::unordered_map< uint64_t, ShaderBindings > m_dsBindings;
 		size_t m_vertexInputStateHash{};
 	};

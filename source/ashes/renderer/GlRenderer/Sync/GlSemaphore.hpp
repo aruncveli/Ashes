@@ -16,6 +16,11 @@ namespace ashes::gl
 			, VkDevice device );
 		~Semaphore()noexcept;
 
+		void signal( ContextLock const & context );
+		void wait( ContextLock const & context
+			, bool consume = true );
+		void reset( ContextLock const & context );
+
 		VkDevice getDevice()const
 		{
 			return m_device;
@@ -23,5 +28,6 @@ namespace ashes::gl
 
 	private:
 		VkDevice m_device;
+		GLsync m_sync{};
 	};
 }

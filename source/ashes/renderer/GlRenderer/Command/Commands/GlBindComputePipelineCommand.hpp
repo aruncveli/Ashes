@@ -13,5 +13,6 @@ namespace ashes::gl
 		, VkPipelineBindPoint bindingPoint
 		, CmdList & list );
 	void buildUnbindComputePipelineCommand( ContextStateStack & stack
+		, VkDevice device
 		, CmdList & list );
 }

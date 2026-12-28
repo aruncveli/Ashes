@@ -16,6 +16,7 @@ namespace ashes::gl
 		GL_UNPACK_ALIGNMENT = 0x0CF5,
 		GL_UNPACK_IMAGE_HEIGHT = 0x806E,
 		GL_UNPACK_SKIP_IMAGES = 0x806D,
+		GL_PACK_ROW_LENGTH = 0x0D02,
 		GL_PACK_ALIGNMENT = 0x0D05,
 	};
 	std::string getName( GlPackAlignment value );

@@ -23,7 +23,7 @@ namespace ashes::gl
 		VkImageArray getImages()const;
 		VkResult acquireNextImage( uint32_t & imageIndex )const;
 
-		VkResult present()const;
+		VkResult present( ArrayView< VkSemaphore const > waitSemaphores )const;
 
 		VkDevice getDevice()const
 		{

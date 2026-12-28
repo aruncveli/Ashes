@@ -347,7 +347,9 @@ namespace ashes::gl
 			createInfo.pTessellationState,
 			createInfo.pInputAssemblyState,
 			createInfo.pViewportState,
-			createInfo.pRasterizationState,
+			( bool( m_rtotRasterizationState )
+				? &m_rtotRasterizationState.value()
+				: createInfo.pRasterizationState ),
 			createInfo.pDynamicState,
 		}
 		, m_layout{ createInfo.layout }
@@ -356,7 +358,7 @@ namespace ashes::gl
 		, m_basePipelineHandle{ createInfo.basePipelineHandle }
 		, m_basePipelineIndex{ createInfo.basePipelineIndex }
 		, m_backPipeline{ std::make_unique< ShaderProgram >( m_device, &m_backContextState, get( this ), m_stages, m_layout, createInfo.flags, m_renderPass, m_vertexInputState, false ) }
-		, m_rtotPipeline{ std::make_unique< ShaderProgram >( m_device, &m_rtotContextState, get( this ), m_stages, m_layout, createInfo.flags, m_renderPass, m_vertexInputState, false ) }
+		, m_rtotPipeline{ std::make_unique< ShaderProgram >( m_device, &m_rtotContextState, get( this ), m_stages, m_layout, createInfo.flags, m_renderPass, m_vertexInputState, true ) }
 		, m_vertexInputStateHash{ ( m_vertexInputState
 			? pipe::doHash( m_vertexInputState.value() )
 			: 0u ) }
@@ -417,35 +419,48 @@ namespace ashes::gl
 				, m_backPipeline->program.inputs
 				, type ) );
 
-		for ( auto const & [_, vbo] : vbos )
+		for ( auto it = m_connections.begin(); it != m_connections.end(); )
 		{
-			m_connections.try_emplace( vbo.bo
-				, get( get( vbo.buffer )->getMemoryBinding().getParent() )->onDestroy.connect( [this]( GLuint name )
+			if ( !it->second.isValid() )
+			{
+				it = m_connections.erase( it );
+			}
+			else
+			{
+				++it;
+			}
+		}
+
+		auto connectBuffer = [this]( VkBuffer buffer )
+		{
+			if ( m_connections.find( buffer ) == m_connections.end() )
+			{
+				m_connections.emplace( buffer, get( buffer )->onDestroy.connect( [this]( VkBuffer destroyed )
 					{
 						auto it = std::remove_if( m_geometryBuffers.begin()
 							, m_geometryBuffers.end()
-							, [&name]( std::pair< size_t, GeometryBuffersPtr > const & pair )
+							, [destroyed]( std::pair< size_t, GeometryBuffersPtr > const & pair )
 							{
-								bool result = false;
-
-								for ( auto & vboDecl : pair.second->getVbos() )
-								{
-									if ( !result )
+								auto const & geometry = *pair.second;
+								return std::any_of( geometry.getVbos().begin(), geometry.getVbos().end()
+									, [destroyed]( GeometryBuffers::VBO const & vbo )
 									{
-										result = get( vboDecl.vbo )->getInternal() == name;
-									}
-								}
-
-								if ( !result && pair.second->hasIbo() )
-								{
-									result = get( pair.second->getIbo().ibo )->getInternal() == name;
-								}
-
-								return result;
+										return vbo.vbo == destroyed;
+									} )
+									|| ( geometry.hasIbo() && geometry.getIbo().ibo == destroyed );
 							} );
-
 						m_geometryBuffers.erase( it, m_geometryBuffers.end() );
 					} ) );
+			}
+		};
+
+		for ( auto const & [_, vbo] : vbos )
+		{
+			connectBuffer( vbo.buffer );
+		}
+		if ( ibo )
+		{
+			connectBuffer( ibo.value().buffer );
 		}
 
 		return *m_geometryBuffers.back().second;

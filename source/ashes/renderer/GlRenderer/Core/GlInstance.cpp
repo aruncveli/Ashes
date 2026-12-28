@@ -203,6 +203,8 @@ namespace ashes::gl
 
 	ContextPtr Instance::registerSurface( VkSurfaceKHR surface )
 	{
+		ContextPtr mainContext;
+
 		if ( m_context )
 		{
 			for ( auto & device : m_devices )
@@ -210,9 +212,12 @@ namespace ashes::gl
 				get( device )->cleanupContextDependent( *m_context );
 			}
 
-			m_context.reset();
+			mainContext = std::move( m_context );
 		}
 
+		auto shareContext = mainContext
+			? mainContext.get()
+			: m_firstSurfaceContext;
 		m_surfaces.insert( surface );
 		ContextPtr result;
 		auto glSurface = get( surface );
@@ -240,31 +245,20 @@ namespace ashes::gl
 
 		else if ( glSurface->isXcb() )
 		{
-			try
-			{
-				result = Context::create( get( this )
-					, glSurface->getXcbCreateInfo()
-					, nullptr );
-			}
-			catch ( ashes::BaseException & )
-			{
-				// XCB context (EGL) failed — fall back to X11/GLX
-				// Use zeditor's actual XCB window via Xlib (same Window ID)
-				auto xcbInfo = glSurface->getXcbCreateInfo();
-				VkXlibSurfaceCreateInfoKHR xlibInfo{};
-				xlibInfo.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
-				xlibInfo.dpy = XOpenDisplay( nullptr );
-				xlibInfo.window = static_cast< Window >( xcbInfo.window );
-				result = Context::create( get( this )
-					, xlibInfo
-					, &getCurrentContext() );
-			}
+			// Use the same GL context backend as the hidden render context so
+			// buffers and textures remain visible after switching to this surface.
+			auto xcbInfo = glSurface->getXcbCreateInfo();
+			auto xlibInfo = m_window->getCreateInfo();
+			xlibInfo.window = static_cast< Window >( xcbInfo.window );
+			result = Context::create( get( this )
+				, xlibInfo
+				, shareContext );
 		}
 		else if ( glSurface->isXlib() )
 		{
 			result = Context::create( get( this )
 				, glSurface->getXlibCreateInfo()
-				, nullptr );
+				, shareContext );
 		}
 		else if ( glSurface->isWayland() )
 		{

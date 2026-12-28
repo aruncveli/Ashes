@@ -9,6 +9,7 @@ See LICENSE file in root folder.
 #include "Core/GlInstance.hpp"
 #include "Miscellaneous/GlValidator.hpp"
 
+#include <cstdlib>
 #include <iostream>
 
 #pragma GCC diagnostic push
@@ -249,27 +250,22 @@ namespace ashes::gl
 			}
 		}
 
-		static void doSetEntryPoint( VkShaderStageFlagBits stage
+		static void doSetEntryPoint( VkPipelineShaderStageCreateInfo const & state
 			, spirv_cross::CompilerGLSL & compiler )
 		{
-			auto model = getExecutionModel( stage );
-			std::string entryPoint;
+			auto model = getExecutionModel( state.stage );
 
 			for ( auto const & e : compiler.get_entry_points_and_stages() )
 			{
-				if ( entryPoint.empty() && e.execution_model == model )
+				if ( e.execution_model == model && state.pName && e.name == state.pName )
 				{
-					entryPoint = e.name;
+					compiler.set_entry_point( e.name, model );
+					return;
 				}
 			}
 
-			if ( entryPoint.empty() )
-			{
-				throw ashes::BaseException{ "Could not find an entry point with stage: "
-					+ getShaderStageFlagsName( convert( stage ) ) };
-			}
-
-			compiler.set_entry_point( entryPoint, model );
+			throw ashes::BaseException{ "Could not find shader entry point: "
+				+ std::string{ state.pName ? state.pName : "" } };
 		}
 
 		static void doSetupOptions( VkDevice device
@@ -853,9 +849,9 @@ namespace ashes::gl
 #if GlRenderer_USE_SPIRV_CROSS
 				gl::shader::BlockLocale guard;
 				spirv_cross::CompilerGLSL compiler{ shader };
+				doSetEntryPoint( state, compiler );
 				spirv_cross::ShaderResources resources = compiler.get_shader_resources();
 				doProcessSpecializationConstants( state, compiler );
-				doSetEntryPoint( currentStage, compiler );
 				doSetupOptions( device, compiler, invertY, currentStage == VK_SHADER_STAGE_VERTEX_BIT );
 				constants = doRetrievePushConstants( compiler, currentStage );
 
@@ -899,7 +895,10 @@ namespace ashes::gl
 					// because Ashes renders into GL bottom-left-origin framebuffers, which
 					// otherwise leaves gl_FragCoord.y bottom-origin and shifts SDF-based
 					// primitive edges (e.g. GPUI menu/popup borders) by ~1px.
-					doReworkFragCoordOrigin( result );
+					if ( !invertY )
+					{
+						doReworkFragCoordOrigin( result );
+					}
 
 					// GPUI renders filled/stroked paths (text-selection highlights, etc.)
 					// via an offscreen intermediate texture that Ashes stores bottom-origin
@@ -1387,6 +1386,16 @@ namespace ashes::gl
 		auto shader = glLogNonVoidCall( context
 			, glCreateShader
 			, getShaderStage( state.stage ) );
+		static uint32_t debugShaderCount = 0u;
+		if ( std::getenv( "ASHES_DEBUG_RENDER" )
+			&& ( debugShaderCount < 24u || shader == 52u || shader == 53u || shader == 67u || shader == 68u ) )
+		{
+			std::cerr << "[Ashes shader source begin] id=" << shader
+				<< " stage=" << uint32_t( state.stage ) << std::endl
+				<< m_source
+				<< "[Ashes shader source end] id=" << shader << std::endl;
+			++debugShaderCount;
+		}
 
 		if ( m_source.find( "samplerCubeArray" ) != std::string::npos )
 		{

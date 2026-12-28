@@ -1,0 +1,877 @@
+--- a/crates/rune-gpu/src/vulkan/exports/mod.rs
++++ b/crates/rune-gpu/src/vulkan/exports/mod.rs
+@@ -724,4 +724,6 @@
+ #[cfg(test)]
+ mod resources_tests;
+ #[cfg(test)]
++mod clear_tests;
++#[cfg(test)]
+ mod tests;
+--- a/crates/rune-gpu/src/vulkan/exports/parity_tests.rs
++++ b/crates/rune-gpu/src/vulkan/exports/parity_tests.rs
+@@ -251,6 +251,254 @@
+     [bytes[0], bytes[1], bytes[2], bytes[3]]
+ }
+ 
++#[cfg(feature = "wgsl-compiler")]
++#[test]
++fn samplerless_integer_fetch_survives_previous_linear_sampler() {
++    sampler_transition(crate::types::FilterMode::Linear, 100, true);
++}
++
++#[cfg(feature = "wgsl-compiler")]
++#[test]
++fn separate_nearest_sampler_controls_texture_filtering() {
++    sampler_transition(crate::types::FilterMode::Nearest, 200, false);
++}
++
++#[cfg(feature = "wgsl-compiler")]
++fn sampler_transition(filter: crate::types::FilterMode, expected: u8, test_integer_fetch: bool) {
++    use crate::types::{SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor, ShaderSource};
++    use std::borrow::Cow;
++
++    crate::register_wgsl_compiler();
++    let (device, queue) = try_create_device().expect("Vulkan device");
++    let size = Extent3d { width: 4, height: 4, depth_or_array_layers: 1 };
++    let make_texture = |format| device.create_texture(&exports::TextureDescriptor {
++        label: None, size, mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2,
++        format, usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST, view_formats: &[],
++    });
++    let color = make_texture(TextureFormat::Rgba8Unorm);
++    let integer = make_texture(TextureFormat::Rgba8Uint);
++    let rows = [0u8, 0, 0, 255, 200, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255].repeat(4);
++    for (texture, bytes) in [(&color, rows), (&integer, [123u8, 0, 0, 255].repeat(16))] {
++        queue.write_texture(
++            texture.as_image_copy(), &bytes,
++            TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(16), rows_per_image: Some(4) }, size,
++        );
++    }
++    let color_view = color.create_view(&TextureViewDescriptor::default());
++    let integer_view = integer.create_view(&TextureViewDescriptor::default());
++    assert_eq!(
++        fetch_view_pixel(&device, &queue, &integer_view, TextureSampleType::Uint, TextureViewDimension::D2, &spirv_fs_fetch_2d_u32()),
++        [123, 0, 0, 255], "integer fetch before linear sampler",
++    );
++    let sampler = device.create_sampler(&SamplerDescriptor {
++        mag_filter: filter, min_filter: filter, ..Default::default()
++    });
++    let bgl = device.create_bind_group_layout(&exports::BindGroupLayoutDescriptor {
++        label: None,
++        entries: &[
++            BindGroupLayoutEntry {
++                binding: 0, visibility: ShaderStages::FRAGMENT,
++                ty: BindingType::Texture {
++                    sample_type: TextureSampleType::Float { filterable: true },
++                    view_dimension: TextureViewDimension::D2, multisampled: false,
++                }, count: None,
++            },
++            BindGroupLayoutEntry {
++                binding: 1, visibility: ShaderStages::FRAGMENT,
++                ty: BindingType::Sampler(SamplerBindingType::Filtering), count: None,
++            },
++        ],
++    });
++    let bg = device.create_bind_group(&exports::BindGroupDescriptor {
++        label: None, layout: &bgl,
++        entries: &[
++            exports::BindGroupEntry { binding: 0, resource: exports::BindingResource::TextureView(&color_view) },
++            exports::BindGroupEntry { binding: 1, resource: exports::BindingResource::Sampler(&sampler) },
++        ],
++    });
++    let pl = device.create_pipeline_layout(&exports::PipelineLayoutDescriptor {
++        label: None, bind_group_layouts: &[Some(&bgl)], immediate_size: 0,
++    });
++    let vs = device.create_shader_spv(&super::tests::spirv_fullscreen_tri_vs());
++    let fs = device.create_shader_module(ShaderModuleDescriptor {
++        label: None, source: ShaderSource::Wgsl(Cow::Borrowed(r#"
++@group(0) @binding(0) var tex: texture_2d<f32>;
++@group(0) @binding(1) var smp: sampler;
++@fragment fn fs_main() -> @location(0) vec4<f32> {
++    return textureSampleLevel(tex, smp, vec2<f32>(0.25, 0.125), 0.0);
++}
++"#)),
++    });
++    let pipeline = device.create_render_pipeline(&exports::RenderPipelineDescriptor {
++        label: None, layout: Some(&pl),
++        vertex: exports::VertexState {
++            module: &vs, entry_point: Some("vs_main"),
++            compilation_options: PipelineCompilationOptions::default(), buffers: &[],
++        },
++        primitive: PrimitiveState::default(), depth_stencil: None, multisample: MultisampleState::default(),
++        fragment: Some(exports::FragmentState {
++            module: &fs, entry_point: Some("fs_main"), compilation_options: PipelineCompilationOptions::default(),
++            targets: &[Some(ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: ColorWrites::ALL })],
++        }),
++        multiview_mask: None, cache: None,
++    });
++    let target = device.create_texture(&exports::TextureDescriptor {
++        label: None, size, mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2,
++        format: TextureFormat::Rgba8Unorm,
++        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC, view_formats: &[],
++    });
++    let target_view = target.create_view(&TextureViewDescriptor::default());
++    let rb = device.create_buffer(&BufferDescriptor {
++        label: None, size: 64, usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ, mapped_at_creation: false,
++    });
++    let mut enc = device.create_command_encoder(&CommandEncoderDescriptor::default());
++    {
++        let mut rp = enc.begin_render_pass(&exports::RenderPassDescriptor {
++            label: None,
++            color_attachments: &[Some(exports::RenderPassColorAttachment {
++                view: &target_view, depth_slice: None, resolve_target: None,
++                ops: Operations { load: LoadOp::Clear(Color::BLACK), store: StoreOp::Store },
++            })],
++            ..Default::default()
++        });
++        rp.set_pipeline(&pipeline);
++        rp.set_bind_group(0, &bg, &[]);
++        rp.draw(0..3, 0..1);
++    }
++    enc.copy_texture_to_buffer(
++        target.as_image_copy(),
++        TexelCopyBufferInfo {
++            buffer: &rb,
++            layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(16), rows_per_image: Some(4) },
++        },
++        size,
++    );
++    queue.submit([enc.finish()]);
++    assert_eq!(&read_buffer(&device, &rb)[0..4], &[expected, 0, 0, 255], "sample with {filter:?} sampler");
++    if test_integer_fetch {
++        let pixel = fetch_view_pixel(
++            &device, &queue, &integer_view, TextureSampleType::Uint,
++            TextureViewDimension::D2, &spirv_fs_fetch_2d_u32(),
++        );
++        assert_eq!(pixel, [123, 0, 0, 255], "integer fetch after linear sampler");
++    }
++}
++
++#[cfg(feature = "wgsl-compiler")]
++#[test]
++fn recreated_vertex_buffer_uses_its_own_allocation_offset() {
++    use crate::types::{
++        ShaderModuleDescriptor, ShaderSource, VertexAttribute, VertexBufferLayout, VertexFormat,
++        VertexStepMode,
++    };
++    use std::borrow::Cow;
++
++    crate::register_wgsl_compiler();
++    let (device, queue) = try_create_device().expect("Vulkan device");
++    let shader = device.create_shader_module(ShaderModuleDescriptor {
++        label: None,
++        source: ShaderSource::Wgsl(Cow::Borrowed(r#"
++struct Out { @builtin(position) pos: vec4<f32>, @location(0) color: vec4<f32> };
++@vertex fn vs_main(@builtin(vertex_index) i: u32, @location(0) color: vec4<f32>) -> Out {
++    let p = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
++    var out: Out;
++    out.pos = vec4(p[i], 0.0, 1.0);
++    out.color = color;
++    return out;
++}
++@fragment fn fs_main(i: Out) -> @location(0) vec4<f32> { return i.color; }
++"#)),
++    });
++    let layout = device.create_pipeline_layout(&exports::PipelineLayoutDescriptor {
++        label: None, bind_group_layouts: &[], immediate_size: 0,
++    });
++    let make_pipeline = || device.create_render_pipeline(&exports::RenderPipelineDescriptor {
++        label: None, layout: Some(&layout),
++        vertex: exports::VertexState {
++            module: &shader, entry_point: Some("vs_main"),
++            compilation_options: PipelineCompilationOptions::default(),
++            buffers: &[Some(VertexBufferLayout {
++                array_stride: 16, step_mode: VertexStepMode::Instance,
++                attributes: &[VertexAttribute { format: VertexFormat::Float32x4, offset: 0, shader_location: 0 }],
++            })],
++        },
++        primitive: PrimitiveState::default(), depth_stencil: None, multisample: MultisampleState::default(),
++        fragment: Some(exports::FragmentState {
++            module: &shader, entry_point: Some("fs_main"), compilation_options: PipelineCompilationOptions::default(),
++            targets: &[Some(ColorTargetState { format: TextureFormat::Rgba8Unorm, blend: None, write_mask: ColorWrites::ALL })],
++        }),
++        multiview_mask: None, cache: None,
++    });
++    let size = Extent3d { width: 4, height: 4, depth_or_array_layers: 1 };
++    let target = device.create_texture(&exports::TextureDescriptor {
++        label: None, size, mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2,
++        format: TextureFormat::Rgba8Unorm,
++        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC, view_formats: &[],
++    });
++    let view = target.create_view(&TextureViewDescriptor::default());
++    let make_buffer = |size| device.create_buffer(&BufferDescriptor {
++        label: None, size, usage: BufferUsages::VERTEX | BufferUsages::COPY_DST, mapped_at_creation: false,
++    });
++    let render = |pipeline: &exports::RenderPipeline, buffer: &exports::Buffer, color: [f32; 4]| {
++        let bytes: Vec<u8> = color.into_iter().flat_map(f32::to_le_bytes).collect();
++        queue.write_buffer(buffer, 0, &bytes);
++        let rb = device.create_buffer(&BufferDescriptor {
++            label: None, size: 64, usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ, mapped_at_creation: false,
++        });
++        let mut enc = device.create_command_encoder(&CommandEncoderDescriptor::default());
++        {
++            let mut pass = enc.begin_render_pass(&exports::RenderPassDescriptor {
++                label: None,
++                color_attachments: &[Some(exports::RenderPassColorAttachment {
++                    view: &view, depth_slice: None, resolve_target: None,
++                    ops: Operations { load: LoadOp::Clear(Color::BLACK), store: StoreOp::Store },
++                })],
++                ..Default::default()
++            });
++            pass.set_pipeline(pipeline);
++            pass.set_vertex_buffer(0, buffer.slice(..));
++            pass.draw(0..3, 0..1);
++        }
++        enc.copy_texture_to_buffer(
++            target.as_image_copy(),
++            TexelCopyBufferInfo {
++                buffer: &rb,
++                layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(16), rows_per_image: Some(4) },
++            },
++            size,
++        );
++        queue.submit([enc.finish()]);
++        read_buffer(&device, &rb)[0..4].to_vec()
++    };
++
++    let first_pipeline = make_pipeline();
++    let second_pipeline = make_pipeline();
++    let third_pipeline = make_pipeline();
++    let original = make_buffer(4096);
++    let _blocker = make_buffer(4096);
++    assert_eq!(render(&first_pipeline, &original, [1.0, 0.0, 0.0, 1.0]), [255, 0, 0, 255]);
++    assert_eq!(render(&second_pipeline, &original, [1.0, 0.0, 0.0, 1.0]), [255, 0, 0, 255]);
++    drop(first_pipeline);
++    device.poll(PollType::wait_indefinitely()).expect("retire first pipeline");
++    assert_eq!(render(&third_pipeline, &original, [1.0, 0.0, 0.0, 1.0]), [255, 0, 0, 255]);
++    let raw = original.raw_vulkan().unwrap();
++    let old_handle = raw.inner.raw;
++    let old_alloc = raw.inner.allocation.as_ref().unwrap();
++    let old_memory = old_alloc.memory();
++    let old_offset = old_alloc.offset();
++    drop(original);
++    device.poll(PollType::wait_indefinitely()).expect("retire original vertex buffer");
++
++    let replacement = make_buffer(16384);
++    let raw = replacement.raw_vulkan().unwrap();
++    let alloc = raw.inner.allocation.as_ref().unwrap();
++    eprintln!(
++        "vertex recreation: handle_reused={} same_memory={} offsets={old_offset},{}",
++        old_handle == raw.inner.raw, old_memory == alloc.memory(), alloc.offset(),
++    );
++    assert_eq!(render(&third_pipeline, &replacement, [0.0, 1.0, 0.0, 1.0]), [0, 255, 0, 255]);
++}
++
+ #[test]
+ fn parity_buffer_validation_matrix_and_zero_size() {
+     let Some((device, _queue)) = try_create_device() else { return };
+--- a/crates/rune-gpu/src/vulkan/exports/tests.rs
++++ b/crates/rune-gpu/src/vulkan/exports/tests.rs
+@@ -942,4 +942,32 @@
+         assert_eq!(&bytes[64..128], cyan.as_slice());
+     }
+     rb.unmap();
++}
++
++#[test]
++fn vulkan_exports_clear_written_texture_readback() {
++    use crate::types::ImageSubresourceRange;
++    let instance = exports::Instance::new(InstanceDescriptor::new_without_display_handle());
++    let Ok(adapter) = rune_core::task::block_on(instance.request_adapter(&RequestAdapterOptions::default())) else { return };
++    let (device, queue) = rune_core::task::block_on(adapter.request_device(&DeviceDescriptor::default())).expect("open vulkan device");
++    let size = Extent3d { width: 4, height: 4, depth_or_array_layers: 1 };
++    let texture = device.create_texture(&exports::TextureDescriptor {
++        label: Some("clear_written"), size, mip_level_count: 1, sample_count: 1,
++        dimension: TextureDimension::D2, format: TextureFormat::Rgba8Unorm,
++        usage: TextureUsages::COPY_SRC | TextureUsages::COPY_DST, view_formats: &[],
++    });
++    let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(16), rows_per_image: Some(4) };
++    queue.write_texture(texture.as_image_copy(), &[0x42; 64], layout, size);
++    let rb = device.create_buffer(&BufferDescriptor {
++        label: Some("clear_rb"), size: 64, usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ, mapped_at_creation: false,
++    });
++    let mut enc = device.create_command_encoder(&CommandEncoderDescriptor::default());
++    enc.clear_texture(&texture, &ImageSubresourceRange::default());
++    enc.copy_texture_to_buffer(texture.as_image_copy(), TexelCopyBufferInfo { buffer: &rb, layout }, size);
++    enc.map_buffer_on_submit(&rb, MapMode::Read, .., |r| assert!(r.is_ok()));
++    queue.submit([enc.finish()]);
++    device.poll(PollType::wait_indefinitely()).expect("poll clear");
++    device.poll(PollType::Poll).expect("poll map");
++    assert_eq!(&*rb.slice(..).get_mapped_range().expect("clear readback"), &[0; 64]);
++    rb.unmap();
+ }
+\ No newline at end of file
+--- a/crates/rune-render-core/src/damaged/scroll_blit_tests.rs
++++ b/crates/rune-render-core/src/damaged/scroll_blit_tests.rs
+@@ -102,6 +102,71 @@
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ #[test]
++fn partial_damage_matches_full_redraw_across_updates() {
++    let instance = rune_gpu::Instance::new(rune_gpu::InstanceDescriptor::new_without_display_handle());
++    let adapter = rune_core::task::block_on(instance.request_adapter(&rune_gpu::RequestAdapterOptions::default()))
++        .expect("GPU adapter");
++    let (device, queue) = rune_core::task::block_on(adapter.request_device(&rune_gpu::DeviceDescriptor::default()))
++        .expect("GPU device");
++    let size = (64, 64);
++    let format = crate::OFFSCREEN_FORMAT;
++    let clear = [0.0, 0.0, 0.0, 1.0];
++    for copy_dst in [false, true] {
++        let texture = device.create_texture(&rune_gpu::TextureDescriptor {
++            label: Some("partial-damage-test"),
++            size: rune_gpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
++            mip_level_count: 1,
++            sample_count: 1,
++            dimension: rune_gpu::TextureDimension::D2,
++            format,
++            usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT | rune_gpu::TextureUsages::COPY_SRC
++                | if copy_dst { rune_gpu::TextureUsages::COPY_DST } else { rune_gpu::TextureUsages::empty() },
++            view_formats: &[],
++        });
++        let partial_target = crate::Offscreen::from_texture(texture).with_readback(&device);
++        let full_target = crate::Offscreen::new(&device, size.0, size.1);
++        let mut partial = crate::Renderer::new(&device, format);
++        let mut full = crate::Renderer::new(&device, format);
++        let mut partial_atlas = rune_text::Atlas::new();
++        let mut full_atlas = rune_text::Atlas::new();
++        let mut partial_count = 0;
++        for frame in 0..8 {
++            let rect = crate::Instance {
++                rect: [9.0, 13.0, 18.0, 14.0],
++                fill: if frame % 2 == 0 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0, 1.0] },
++                params: [0.0, crate::KIND_RECT, 0.0, 1.0],
++                clip: crate::NO_CLIP,
++                ..bytemuck::Zeroable::zeroed()
++            };
++            let other = crate::Instance {
++                rect: [42.0, 39.0, 12.0, 11.0],
++                fill: [0.0, 0.0, 1.0, 1.0],
++                ..rect
++            };
++            let instances = [rect, other];
++            partial.arm_damage_culled(&device, &queue, &instances, &[[9, 13, 18, 14]], clear, size, format, copy_dst);
++            partial.prepare_ui(&device, &queue, &mut partial_atlas, &instances, size);
++            let mut enc = device.create_command_encoder(&Default::default());
++            partial.draw(&mut enc, &partial_target.view, clear);
++            partial_count += usize::from(partial.damage_drawn() == Ok(crate::KeptDraw::Partial));
++            partial_target.copy(&mut enc);
++            partial.submit(&queue, enc);
++            let actual = partial_target.read(&device);
++
++            full.prepare_ui(&device, &queue, &mut full_atlas, &instances, size);
++            let mut enc = device.create_command_encoder(&Default::default());
++            full.draw(&mut enc, &full_target.view, clear);
++            full_target.copy(&mut enc);
++            full.submit(&queue, enc);
++            let expected = full_target.read(&device);
++            assert_eq!(actual, expected, "frame {frame}, copy_dst={copy_dst}");
++        }
++        assert!(partial_count > 0, "partial path must run, copy_dst={copy_dst}");
++    }
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++#[test]
+ fn scroll_back_survives_catch_up_whole_draw_and_35_non_blit_frames_then_releases_on_lifecycle() {
+     use super::super::hazards::RetainedHazards;
+     use super::super::retained::{
+--- a/crates/rune-render-core/src/fill_tests.rs
++++ b/crates/rune-render-core/src/fill_tests.rs
+@@ -387,6 +387,17 @@
+ #[cfg(not(target_arch = "wasm32"))]
+ #[test]
+ fn gpu_fills_without_t2t_copy_preserve_settled_glyphs_across_rest_and_page_growth() {
++    gpu_fills_survive_rest_and_page_growth(false);
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++#[test]
++fn gpu_fills_with_t2t_copy_preserve_settled_glyphs_across_rest_and_page_growth() {
++    gpu_fills_survive_rest_and_page_growth(true);
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++fn gpu_fills_survive_rest_and_page_growth(copy_enabled: bool) {
+     const ICON: rune_text::Icon = rune_text::Icon {
+         name: "box",
+         view: 16.0,
+@@ -403,15 +414,15 @@
+         return;
+     }
+ 
+-    // Simulate Skylake on 31.0.101.2125: GPU FillPass enabled, R8Unorm T2T copy disabled.
++    // Exercise GPU FillPass with and without R8Unorm T2T growth copies.
+     renderer.is_software_adapter = false;
+     renderer.cpu_atlas_fills = false;
+-    renderer.allow_atlas_t2t_copy = false;
++    renderer.allow_atlas_t2t_copy = copy_enabled;
+     renderer.atlas = renderer.new_atlas_texture(&device, ATLAS_PAGE0_START_ROWS).into();
+     renderer.rebind_all(&device);
+     assert!(renderer.atlas.usage().contains(rune_gpu::TextureUsages::RENDER_ATTACHMENT));
+     assert!(!renderer.uses_cpu_atlas_fills());
+-    assert!(!renderer.allows_atlas_t2t_copy());
++    assert_eq!(renderer.allows_atlas_t2t_copy(), copy_enabled);
+ 
+     let mut text = rune_text::TextSystem::default();
+     let _respect = text.set_respect_user_font_smoothing(false);
+@@ -431,7 +442,9 @@
+     renderer.submit_uploads();
+     assert!(!text.atlas.has_pending_fills());
+     assert_eq!(text.atlas.backing(), rune_text::AtlasBacking::Gpu);
+-    assert_eq!(text.atlas.outlines.backing(), rune_text::OutlineBacking::Cpu);
++    if !copy_enabled {
++        assert_eq!(text.atlas.outlines.backing(), rune_text::OutlineBacking::Cpu);
++    }
+     if let variant::Uber::Windfoil { fill, .. } = &renderer.uber {
+         assert!(fill.is_ready(), "GPU FillPass must materialize when cpu_atlas_fills is false");
+     }
+@@ -466,31 +479,42 @@
+     };
+     let before_gpu = render_snapshot(&mut renderer, &mut text.atlas, &target);
+ 
+-    // Idle rest() must NOT promote Filled -> unrecoverable GpuMask when T2T copy is disabled.
++    // Without T2T copy, rest() must not discard the outlines needed for refills.
+     text.rest();
+     renderer.sync_outline_used_rows(text.atlas.outlines.rows());
+     renderer.shrink_idle_text_textures();
+-    assert!(!text.atlas.has_gpu_masks_on_page(0));
+-    assert!(text.atlas.outlines.has_records());
+-    assert_eq!(text.atlas.outlines.backing(), rune_text::OutlineBacking::Cpu);
++    if !copy_enabled {
++        assert!(!text.atlas.has_gpu_masks_on_page(0));
++        assert!(text.atlas.outlines.has_records());
++        assert_eq!(text.atlas.outlines.backing(), rune_text::OutlineBacking::Cpu);
++    }
+ 
+-    // Grow page 0 (256 -> 512): resend_page(0) re-queues GPU fills with zero glyph eviction.
++    // Grow page 0 (256 -> 512) without evicting settled glyphs.
+     let clock_before = text.atlas.global_clock();
+     let grow_icon = if ATLAS_PAGE0_START_ROWS >= 1024 { 1030 } else { 300 };
+     text.begin_frame();
+     assert!(text.icon_quad(&ICON, grow_icon, [0.0, 0.0]).is_some());
+     assert!(text.atlas.page_rows(0) > ATLAS_PAGE0_START_ROWS);
+-    renderer.prepare(&device, &queue, &mut text.atlas, &[], viewport);
+-    assert!(
+-        renderer.fills.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
+-        "page-0 growth via resend_page(0) must re-queue and stage GPU FillPass for retained glyphs",
++    assert_eq!(
++        renderer.can_copy_grown_atlas_page(&text.atlas, 0, &renderer.atlas, false),
++        copy_enabled,
++        "exercise the intended growth path",
+     );
++    renderer.prepare(&device, &queue, &mut text.atlas, &[], viewport);
++    if !copy_enabled {
++        assert!(
++            renderer.fills.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
++            "page-0 growth via resend_page(0) must re-queue and stage GPU FillPass for retained glyphs",
++        );
++    }
+     renderer.submit_uploads();
+ 
+     assert_eq!(renderer.atlas.height(), ATLAS_PAGE0_START_ROWS * 2);
+     assert!(renderer.atlas.usage().contains(rune_gpu::TextureUsages::RENDER_ATTACHMENT));
+     assert_eq!(text.atlas.global_clock(), clock_before, "growth must not evict settled Windfoil glyphs");
+-    assert_eq!(text.atlas.outlines.backing(), rune_text::OutlineBacking::Cpu);
++    if !copy_enabled {
++        assert_eq!(text.atlas.outlines.backing(), rune_text::OutlineBacking::Cpu);
++    }
+ 
+     if let Some(before) = before_gpu {
+         let after = render_snapshot(&mut renderer, &mut text.atlas, &target).expect("after snapshot");
+@@ -500,6 +524,77 @@
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
++#[test]
++fn gpu_glyphs_survive_repeated_full_frame_scene_changes() {
++    const ICON: rune_text::Icon = rune_text::Icon {
++        name: "box",
++        view: 16.0,
++        body: r#"<rect x="2" y="2" width="12" height="12" fill="currentColor"/>"#,
++    };
++    let (device, queue) = test_device_and_queue().expect("GPU device");
++    let mut renderer = Renderer::try_create(&device, OFFSCREEN_FORMAT, false).expect("renderer");
++    assert!(matches!(renderer.uber, variant::Uber::Windfoil { .. }));
++    renderer.is_software_adapter = false;
++    renderer.cpu_atlas_fills = false;
++    renderer.allow_atlas_t2t_copy = true;
++    renderer.atlas = renderer.new_atlas_texture(&device, ATLAS_PAGE0_START_ROWS).into();
++    renderer.rebind_all(&device);
++    let mut text = rune_text::TextSystem::default();
++    let _respect = text.set_respect_user_font_smoothing(false);
++    text.set_font_smoothing(rune_text::FontSmoothing::WindfoilChromium);
++    renderer.attach_text(&mut text.atlas);
++    let target = Offscreen::new(&device, 512, 96);
++    let initial_height = renderer.atlas.height();
++    let scenes = [
++        "Session: The quick brown fox jumps over 0123456789",
++        "Home: Recent projects and changed files ABCDEFGHIJ",
++        "Automations: schedules, commands and status XYZ!?",
++    ];
++    let draw = |renderer: &mut Renderer, text: &mut rune_text::TextSystem, scene: usize, grow: bool, read: bool| {
++        text.begin_frame();
++        let layout = text.layout_rich(scenes[scene], &[], rune_core::TextStyle::new(16.0, 400.0), 1.0, None);
++        let mut quads = Vec::new();
++        text.glyphs_in_lines_cached(&layout, 0..layout.len(), [4.0, 24.0], 1.0, false, &mut quads);
++        if grow {
++            let size = if ATLAS_PAGE0_START_ROWS >= 1024 { 1030 } else { 300 };
++            assert!(text.icon_quad(&ICON, size, [0.0, 0.0]).is_some());
++        }
++        let instances: Vec<Instance> = quads.iter()
++            .filter(|q| q.color == 0 && q.outline.is_none() && q.atlas_page() == 0)
++            .map(|q| {
++                let [ux, uy] = q.atlas_uv();
++                Instance {
++                    rect: q.rect,
++                    radii: [q.lcd as u8 as f32, 0.0, 0.0, 0.0],
++                    fill: [1.0; 4],
++                    border: [0.0; 4],
++                    params: [0.0, KIND_GLYPH, 0.0, 1.0],
++                    uv: [ux, uy, 0.0, 0.0],
++                    clip: NO_CLIP,
++                    fade: [0; 4],
++                }
++            }).collect();
++        assert!(!instances.is_empty());
++        renderer.prepare(&device, &queue, &mut text.atlas, &instances, (512, 96));
++        let mut encoder = device.create_command_encoder(&Default::default());
++        renderer.draw(&mut encoder, &target.view, [0.0; 4]);
++        if read {
++            target.copy(&mut encoder);
++        }
++        renderer.submit(&queue, encoder);
++        read.then(|| target.read(&device))
++    };
++    let baseline = draw(&mut renderer, &mut text, 0, false, true).expect("baseline");
++    assert!(baseline.iter().any(|&v| v != 0));
++    for frame in 0..24 {
++        draw(&mut renderer, &mut text, 1 + frame % 2, frame == 6, false);
++    }
++    assert!(renderer.atlas.height() > initial_height, "atlas growth must run");
++    let final_frame = draw(&mut renderer, &mut text, 0, false, true).expect("final frame");
++    assert_eq!(final_frame, baseline, "returning to the first scene must preserve its glyphs");
++}
++
++#[cfg(not(target_arch = "wasm32"))]
+ #[test]
+ fn fill_atlas_preserves_pending_fills_when_fill_pass_not_ready() {
+     let Some((adapter, device, queue)) = test_adapter_device_and_queue() else {
+--- a/crates/rune-render-core/src/upload/flat_layers_tests.rs
++++ b/crates/rune-render-core/src/upload/flat_layers_tests.rs
+@@ -668,6 +668,55 @@
+         renderer.uploads.note_external_atlas_rows(0, 8);
+     }
+ 
++    #[test]
++    fn compact_glyphs_survive_repeated_mixed_scene_changes() {
++        let (device, queue) = test_gpu().expect("GPU device");
++        if !supports_compact_glyphs(&device) {
++            eprintln!("compact glyph regression skipped: adapter does not support compact glyphs");
++            return;
++        }
++        with_fx_renderer_hooks_refused(|| {
++            let size = (256u32, 256u32);
++            let mut renderer = Renderer::new(&device, OFFSCREEN_FORMAT);
++            let mut atlas = Atlas::new();
++            let target = Offscreen::new(&device, size.0, size.1);
++            write_glyph_tile(&queue, &mut renderer, &[255; 64]);
++            renderer.note_first_frame_submitted();
++            let scene = |which: usize| {
++                let mut instances = Vec::new();
++                for row in 0..(16 + which * 2) {
++                    let y = 4.0 + row as f32 * 12.0;
++                    instances.push(solid_rect([1.0, y, 250.0, 9.0], [0.0, 0.0, 0.2, 1.0], NO_CLIP));
++                    for col in 0..(20 + which) {
++                        let x = 4.0 + col as f32 * 10.0;
++                        instances.push(gray_glyph([x, y, 8.0, 8.0], [1.0, 1.0, 1.0, 1.0], NO_CLIP));
++                    }
++                }
++                instances
++            };
++            let baseline_scene = scene(0);
++            renderer.prepare_ui(&device, &queue, &mut atlas, &baseline_scene, size);
++            if renderer.compact_glyphs.is_building() {
++                renderer.wait_compact_glyphs();
++                renderer.prepare_ui(&device, &queue, &mut atlas, &baseline_scene, size);
++            }
++            assert!(renderer.compact_glyphs.is_active(), "compact glyph pipeline must be active");
++            eprintln!("compact glyph regression: compact pipeline active");
++            let baseline = render_and_read(&device, &queue, &renderer, &target);
++            let glyph = pixel_at(&baseline, size.0, 5, 5);
++            assert!(glyph[0] > 200 && glyph[1] > 200, "baseline glyph={glyph:?}");
++            for frame in 0..24 {
++                renderer.prepare_ui(&device, &queue, &mut atlas, &scene(1 + frame % 2), size);
++                let mut encoder = device.create_command_encoder(&Default::default());
++                renderer.draw(&mut encoder, &target.view, BLACK_CLEAR);
++                renderer.submit(&queue, encoder);
++            }
++            renderer.prepare_ui(&device, &queue, &mut atlas, &baseline_scene, size);
++            let result = render_and_read(&device, &queue, &renderer, &target);
++            assert_eq!(result, baseline, "returning to the baseline scene must preserve glyphs");
++        });
++    }
++
+     fn make_scroll_fade_scene() -> (usize, Vec<Instance>) {
+         let clip1 = [0.0, 0.0, 120.0, 60.0];
+         let mut layer =
+--- a/crates/rune-render-core/src/upload/globals_fallback_tests.rs
++++ b/crates/rune-render-core/src/upload/globals_fallback_tests.rs
+@@ -245,6 +245,76 @@
+     }
+ 
+     #[test]
++    fn successive_partial_instance_updates_preserve_other_rectangles() {
++        let Some((device, queue)) = test_gpu() else { return };
++        let size = (128u32, 64u32);
++        let mut renderer = Renderer::new(&device, OFFSCREEN_FORMAT);
++        let mut atlas = Atlas::new();
++        let target = Offscreen::new(&device, size.0, size.1);
++        let mut instances: Vec<_> = (0..8)
++            .map(|i| solid_rect([4.0 + i as f32 * 15.0, 16.0, 10.0, 24.0], RED_FILL))
++            .collect();
++        let green = [0.0, 1.0, 0.0, 1.0];
++        for frame in 0..24 {
++            if frame > 0 {
++                let i = (frame - 1) % instances.len();
++                instances[i].fill = if instances[i].fill == RED_FILL { green } else { RED_FILL };
++            }
++            renderer.prepare(&device, &queue, &mut atlas, &instances, size);
++            let pixels = render_and_read(&device, &queue, &renderer, &target);
++            for (i, instance) in instances.iter().enumerate() {
++                let expected = if instance.fill == RED_FILL { RED_RGBA } else { [0, 255, 0, 255] };
++                assert_eq!(
++                    pixel_at(&pixels, size.0, 9 + i as u32 * 15, 28),
++                    expected,
++                    "frame {frame}, rectangle {i}",
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn in_flight_instance_updates_preserve_each_frame() {
++        let Some((device, queue)) = test_gpu() else { return };
++        let size = (128u32, 64u32);
++        let mut renderer = Renderer::new(&device, OFFSCREEN_FORMAT);
++        let mut atlas = Atlas::new();
++        let mut instances: Vec<_> = (0..8)
++            .map(|i| solid_rect([4.0 + i as f32 * 15.0, 16.0, 10.0, 24.0], RED_FILL))
++            .collect();
++        let green = [0.0, 1.0, 0.0, 1.0];
++        let mut frames = Vec::new();
++        for frame in 0..24 {
++            if frame > 0 {
++                let i = (frame - 1) % instances.len();
++                instances[i].fill = if instances[i].fill == RED_FILL { green } else { RED_FILL };
++            }
++            let target = Offscreen::new(&device, size.0, size.1);
++            renderer.prepare(&device, &queue, &mut atlas, &instances, size);
++            let mut encoder = device.create_command_encoder(&Default::default());
++            renderer.draw(&mut encoder, &target.view, BLACK_CLEAR);
++            renderer.submit(&queue, encoder);
++            frames.push((target, instances.iter().map(|instance| instance.fill).collect::<Vec<_>>()));
++        }
++        let mut readback = device.create_command_encoder(&Default::default());
++        for (target, _) in &frames {
++            target.copy(&mut readback);
++        }
++        queue.submit([readback.finish()]);
++        for (frame, (target, fills)) in frames.iter().enumerate() {
++            let pixels = target.read(&device);
++            for (i, fill) in fills.iter().enumerate() {
++                let expected = if *fill == RED_FILL { RED_RGBA } else { [0, 255, 0, 255] };
++                assert_eq!(
++                    pixel_at(&pixels, size.0, 9 + i as u32 * 15, 28),
++                    expected,
++                    "frame {frame}, rectangle {i}",
++                );
++            }
++        }
++    }
++
++    #[test]
+     fn recycled_dirty_globals_slot_renders_quad_on_fresh_renderer() {
+         let Some((device, queue)) = test_gpu() else { return };
+         let globals_size = expected_globals_size(&device);
+--- /dev/null
++++ b/crates/rune-gpu/src/vulkan/exports/clear_tests.rs
+@@ -0,0 +1,180 @@
++use super as exports;
++use crate::types::{
++    BufferDescriptor, BufferUsages, CommandEncoderDescriptor, DeviceDescriptor, Extent3d,
++    ImageSubresourceRange, InstanceDescriptor, MapMode, Origin3d, PollType, RequestAdapterOptions,
++    TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect,
++    TextureDimension, TextureFormat, TextureUsages,
++};
++
++#[test]
++fn clear_one_array_layer_preserves_other_layers() {
++    for format in [
++        TextureFormat::Rgba8Unorm,
++        TextureFormat::Rgba8Uint,
++        TextureFormat::Rgba8Sint,
++    ] {
++        check_array_layer_clear(format);
++    }
++}
++
++fn check_array_layer_clear(format: TextureFormat) {
++    let instance = exports::Instance::new(InstanceDescriptor::new_without_display_handle());
++    let adapter =
++        rune_core::task::block_on(instance.request_adapter(&RequestAdapterOptions::default()))
++            .expect("Vulkan adapter required");
++    let (device, queue) =
++        rune_core::task::block_on(adapter.request_device(&DeviceDescriptor::default()))
++            .expect("open Vulkan device");
++    let size = Extent3d {
++        width: 4,
++        height: 4,
++        depth_or_array_layers: 3,
++    };
++    let texture = device.create_texture(&exports::TextureDescriptor {
++        label: Some("array-clear"),
++        size,
++        mip_level_count: 1,
++        sample_count: 1,
++        dimension: TextureDimension::D2,
++        format,
++        usage: TextureUsages::COPY_SRC | TextureUsages::COPY_DST,
++        view_formats: &[],
++    });
++    let layout = TexelCopyBufferLayout {
++        offset: 0,
++        bytes_per_row: Some(16),
++        rows_per_image: Some(4),
++    };
++    let one = Extent3d {
++        depth_or_array_layers: 1,
++        ..size
++    };
++    let slice = |z| TexelCopyTextureInfo {
++        texture: &texture,
++        mip_level: 0,
++        origin: Origin3d { x: 0, y: 0, z },
++        aspect: TextureAspect::All,
++    };
++    for z in 0..3 {
++        queue.write_texture(slice(z), &[0x42 + z as u8; 64], layout, one);
++    }
++    let rb = device.create_buffer(&BufferDescriptor {
++        label: Some("array-clear-readback"),
++        size: 192,
++        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
++        mapped_at_creation: false,
++    });
++    let mut enc = device.create_command_encoder(&CommandEncoderDescriptor::default());
++    enc.clear_texture(
++        &texture,
++        &ImageSubresourceRange {
++            base_array_layer: 1,
++            array_layer_count: Some(1),
++            ..Default::default()
++        },
++    );
++    for z in 0..3 {
++        enc.copy_texture_to_buffer(
++            slice(z),
++            TexelCopyBufferInfo {
++                buffer: &rb,
++                layout: TexelCopyBufferLayout {
++                    offset: u64::from(z) * 64,
++                    ..layout
++                },
++            },
++            one,
++        );
++    }
++    enc.map_buffer_on_submit(&rb, MapMode::Read, .., |result| result.expect("map"));
++    queue.submit([enc.finish()]);
++    device.poll(PollType::wait_indefinitely()).expect("wait");
++    device.poll(PollType::Poll).expect("poll map");
++    {
++        let bytes = rb.slice(..).get_mapped_range().expect("mapped bytes");
++        assert_eq!(&bytes[0..64], &[0x42; 64], "layer 0 preserved");
++        assert_eq!(&bytes[64..128], &[0; 64], "layer 1 cleared");
++        assert_eq!(&bytes[128..192], &[0x44; 64], "layer 2 preserved");
++    }
++    rb.unmap();
++}
++
++#[test]
++fn clear_remaining_mips_and_layers_preserves_other_subresources() {
++    let instance = exports::Instance::new(InstanceDescriptor::new_without_display_handle());
++    let adapter = rune_core::task::block_on(instance.request_adapter(&RequestAdapterOptions::default()))
++        .expect("Vulkan adapter required");
++    let (device, queue) = rune_core::task::block_on(adapter.request_device(&DeviceDescriptor::default()))
++        .expect("open Vulkan device");
++    let texture = device.create_texture(&exports::TextureDescriptor {
++        label: Some("array-mip-clear"),
++        size: Extent3d { width: 4, height: 4, depth_or_array_layers: 3 },
++        mip_level_count: 3,
++        sample_count: 1,
++        dimension: TextureDimension::D2,
++        format: TextureFormat::Rgba8Unorm,
++        usage: TextureUsages::COPY_SRC | TextureUsages::COPY_DST,
++        view_formats: &[],
++    });
++    let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(16), rows_per_image: Some(4) };
++    let subresource = |mip, layer| TexelCopyTextureInfo {
++        texture: &texture,
++        mip_level: mip,
++        origin: Origin3d { x: 0, y: 0, z: layer },
++        aspect: TextureAspect::All,
++    };
++    let extent = |mip| Extent3d {
++        width: 4u32 >> mip,
++        height: 4u32 >> mip,
++        depth_or_array_layers: 1,
++    };
++    for mip in 0..3 {
++        for layer in 0..3 {
++            let value = 0x20 + (mip * 3 + layer) as u8;
++            queue.write_texture(subresource(mip, layer), &[value; 64], layout, extent(mip));
++        }
++    }
++    let rb = device.create_buffer(&BufferDescriptor {
++        label: Some("array-mip-clear-readback"),
++        size: 9 * 64,
++        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
++        mapped_at_creation: false,
++    });
++    let mut enc = device.create_command_encoder(&CommandEncoderDescriptor::default());
++    enc.clear_texture(&texture, &ImageSubresourceRange {
++        base_mip_level: 1,
++        base_array_layer: 1,
++        ..Default::default()
++    });
++    for mip in 0..3 {
++        for layer in 0..3 {
++            enc.copy_texture_to_buffer(
++                subresource(mip, layer),
++                TexelCopyBufferInfo {
++                    buffer: &rb,
++                    layout: TexelCopyBufferLayout { offset: u64::from(mip * 3 + layer) * 64, ..layout },
++                },
++                extent(mip),
++            );
++        }
++    }
++    enc.map_buffer_on_submit(&rb, MapMode::Read, .., |result| result.expect("map"));
++    queue.submit([enc.finish()]);
++    device.poll(PollType::wait_indefinitely()).expect("wait");
++    device.poll(PollType::Poll).expect("poll map");
++    {
++        let bytes = rb.slice(..).get_mapped_range().expect("mapped bytes");
++        for mip in 0..3 {
++            for layer in 0..3 {
++                let expected = if mip >= 1 && layer >= 1 { 0 } else { 0x20 + (mip * 3 + layer) as u8 };
++                let size = extent(mip);
++                for y in 0..size.height {
++                    let start = ((mip * 3 + layer) * 64 + y * 16) as usize;
++                    assert!(bytes[start..start + size.width as usize * 4].iter().all(|&b| b == expected),
++                        "mip {mip}, layer {layer}, row {y}");
++                }
++            }
++        }
++    }
++    rb.unmap();
++}

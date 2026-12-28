@@ -29,6 +29,21 @@ namespace ashes::gl
 			, get( dst )->getType()
 			, get( dst )->getArrayLayers()
 			, get( dst )->getCreateFlags() );
+		if ( std::getenv( "ASHES_DEBUG_TEXSUB" ) )
+		{
+			std::cerr << "[Ashes copyBufToImg] bindOffset=" << src.getOffset()
+				<< " bindSize=" << src.getSize()
+				<< " memSize=" << get( src.getParent() )->getSize()
+				<< " bufOffset=" << copyInfo.bufferOffset
+				<< " rowLen=" << copyInfo.bufferRowLength
+				<< " imgHeight=" << copyInfo.bufferImageHeight
+				<< " extent=" << copyInfo.imageExtent.width << "x" << copyInfo.imageExtent.height << "x" << copyInfo.imageExtent.depth
+				<< " unpackFmt=" << getName( unpackFormat )
+				<< " unpackType=" << getName( unpackType )
+				<< " copyTarget=" << getName( copyTarget )
+				<< " dstVkFmt=" << int( get( dst )->getFormatVk() )
+				<< std::endl;
+		}
 		list.push_back( makeCmd< OpType::eBindBuffer >( GL_BUFFER_TARGET_PIXEL_UNPACK
 			, src.getInternal() ) );
 		stack.applyUnpackAlign( list, 1 );
@@ -48,12 +63,14 @@ namespace ashes::gl
 		auto const unpackRowLength = int32_t( copyInfo.bufferRowLength );
 		auto const unpackImageHeight = int32_t( copyInfo.bufferImageHeight );
 
-		if ( unpackRowLength != 0 )
+		bool const forwardStride = !std::getenv( "ASHES_NO_UNPACK_STRIDE" );
+
+		if ( forwardStride && unpackRowLength != 0 )
 		{
 			list.push_back( makeCmd< OpType::ePixelStore >( GL_UNPACK_ROW_LENGTH, unpackRowLength ) );
 		}
 
-		if ( unpackImageHeight != 0 )
+		if ( forwardStride && unpackImageHeight != 0 )
 		{
 			list.push_back( makeCmd< OpType::ePixelStore >( GL_UNPACK_IMAGE_HEIGHT, unpackImageHeight ) );
 		}
@@ -256,12 +273,12 @@ namespace ashes::gl
 			}
 		}
 
-		if ( unpackRowLength != 0 )
+		if ( forwardStride && unpackRowLength != 0 )
 		{
 			list.push_back( makeCmd< OpType::ePixelStore >( GL_UNPACK_ROW_LENGTH, 0 ) );
 		}
 
-		if ( unpackImageHeight != 0 )
+		if ( forwardStride && unpackImageHeight != 0 )
 		{
 			list.push_back( makeCmd< OpType::ePixelStore >( GL_UNPACK_IMAGE_HEIGHT, 0 ) );
 		}

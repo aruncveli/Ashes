@@ -30,6 +30,9 @@ namespace ashes::gl
 		case GL_PACK_ALIGNMENT:
 			return "GL_PACK_ALIGNMENT";
 
+		case GL_PACK_ROW_LENGTH:
+			return "GL_PACK_ROW_LENGTH";
+
 		default:
 			assert( false && "Unsupported GlPackAlignment" );
 			return "GlPackAlignment_UNKNOWN";

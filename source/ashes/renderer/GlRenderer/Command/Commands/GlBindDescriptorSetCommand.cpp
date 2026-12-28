@@ -7,6 +7,7 @@ See LICENSE file in root folder.
 #include "Buffer/GlBuffer.hpp"
 #include "Buffer/GlBufferView.hpp"
 #include "Descriptor/GlDescriptorSet.hpp"
+#include "Descriptor/GlDescriptorSetLayout.hpp"
 #include "Miscellaneous/GlCallLogger.hpp"
 #include "Pipeline/GlPipelineLayout.hpp"
 #include "Image/GlSampler.hpp"
@@ -14,6 +15,8 @@ See LICENSE file in root folder.
 #include "Image/GlImageView.hpp"
 
 #include "ashesgl_api.hpp"
+
+#include <algorithm>
 
 namespace ashes::gl
 {
@@ -500,6 +503,7 @@ namespace ashes::gl
 		static void bindSampledTexture( VkWriteDescriptorSet const & write
 			, ShaderBindingMap const & bindings
 			, uint32_t setIndex
+			, bool clearSampler
 			, CmdList & list )
 		{
 			auto it = bindings.find( makeShaderBindingKey( setIndex, write.dstBinding ) );
@@ -514,6 +518,10 @@ namespace ashes::gl
 					bindTexture( common::getView( write, i )
 						, bindingIndex
 						, list );
+					if ( clearSampler )
+					{
+						list.push_back( makeCmd< OpType::eBindSampler >( bindingIndex, 0u ) );
+					}
 				}
 			}
 			else
@@ -617,11 +625,12 @@ namespace ashes::gl
 		static void bindSampledTexture( LayoutBindingWrites const * writes
 			, ShaderBindingMap const & bindings
 			, uint32_t setIndex
+			, bool clearSampler
 			, CmdList & list )
 		{
 			for ( auto & write : writes->writes )
 			{
-				bindSampledTexture( write, bindings, setIndex, list );
+				bindSampledTexture( write, bindings, setIndex, clearSampler, list );
 			}
 		}
 
@@ -778,6 +787,7 @@ namespace ashes::gl
 		static void bindSampledTexture( VkWriteDescriptorSet const & write
 			, ShaderBindingMap const & bindings
 			, uint32_t setIndex
+			, bool clearSampler
 			, CmdList & list )
 		{
 			auto it = bindings.find( makeShaderBindingKey( setIndex, write.dstBinding ) );
@@ -792,6 +802,10 @@ namespace ashes::gl
 					bindTexture( common::getView( write, i )
 						, bindingIndex
 						, list );
+					if ( clearSampler )
+					{
+						list.push_back( makeCmd< OpType::eBindSampler >( bindingIndex, 0u ) );
+					}
 				}
 			}
 			else
@@ -895,11 +909,12 @@ namespace ashes::gl
 		static void bindSampledTexture( LayoutBindingWrites const * writes
 			, ShaderBindingMap const & bindings
 			, uint32_t setIndex
+			, bool clearSampler
 			, CmdList & list )
 		{
 			for ( auto & write : writes->writes )
 			{
-				bindSampledTexture( write, bindings, setIndex, list );
+				bindSampledTexture( write, bindings, setIndex, clearSampler, list );
 			}
 		}
 
@@ -952,6 +967,18 @@ namespace ashes::gl
 		glLogCommand( list, "BindDescriptorSetCommand" );
 
 		auto & bindings = get( pipelineLayout )->getDescriptorSetBindings( descriptorSet, setIndex );
+		auto const & layouts = get( pipelineLayout )->getDescriptorsLayouts();
+		// Separate samplers may be bound in another set and must not be disturbed.
+		bool clearSampler = std::none_of( layouts.begin(), layouts.end()
+			, []( VkDescriptorSetLayout layout )
+			{
+				return std::any_of( get( layout )->begin(), get( layout )->end()
+					, []( VkDescriptorSetLayoutBinding const & binding )
+					{
+						return binding.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER
+							&& binding.descriptorCount != 0u;
+					} );
+			} );
 
 		if ( setIndex != GL_INVALID_INDEX )
 		{
@@ -974,7 +1001,7 @@ namespace ashes::gl
 
 				for ( auto & write : get( descriptorSet )->getSampledTextures() )
 				{
-					gl4::bindSampledTexture( write, bindings.tex, setIndex, list );
+					gl4::bindSampledTexture( write, bindings.tex, setIndex, clearSampler, list );
 				}
 
 				for ( auto & write : get( descriptorSet )->getStorageTextures() )
@@ -1033,7 +1060,7 @@ namespace ashes::gl
 
 				for ( auto & write : get( descriptorSet )->getSampledTextures() )
 				{
-					gl3::bindSampledTexture( write, bindings.tex, setIndex, list );
+					gl3::bindSampledTexture( write, bindings.tex, setIndex, clearSampler, list );
 				}
 
 				for ( auto & write : get( descriptorSet )->getStorageTextures() )

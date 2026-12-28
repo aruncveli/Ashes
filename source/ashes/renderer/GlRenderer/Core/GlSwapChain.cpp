@@ -13,6 +13,11 @@
 
 #include "ashesgl_api.hpp"
 
+#include <cstdlib>
+#include <vector>
+
+extern "C" void glGetIntegerv( unsigned int pname, int * data );
+
 namespace ashes::gl
 {
 	namespace swapchain
@@ -257,7 +262,7 @@ namespace ashes::gl
 		return VK_SUCCESS;
 	}
 
-	VkResult SwapchainKHR::present()const
+	VkResult SwapchainKHR::present( ArrayView< VkSemaphore const > waitSemaphores )const
 	{
 		auto srcExtent = m_createInfo.imageExtent;
 		auto dstExtent = m_createInfo.imageExtent;
@@ -287,16 +292,47 @@ namespace ashes::gl
 		// lazily create a dedicated read-FBO (m_presentFbo) inside the surface context and
 		// attach the shared image texture to it for the blit.
 
-		// Ensure all rendering issued into the swapchain image on the device context is
-		// flushed before another (shared) context reads it. Required by the GL spec for
-		// cross-context object sharing.
+		auto renderContext = get( m_device )->getContext();
+		if ( std::getenv( "ASHES_DEBUG_RENDER" ) )
 		{
-			auto renderContext = get( m_device )->getContext();
-			glLogEmptyCall( renderContext
-				, glFlush );
+			static uint32_t renderTraceCount = 0u;
+			if ( renderTraceCount < 8u )
+			{
+				GLint previousReadFramebuffer = 0;
+				GLint previousReadBuffer = 0;
+				glGetIntegerv( 0x8CAA, &previousReadFramebuffer );
+				glGetIntegerv( 0x0C02, &previousReadBuffer );
+				renderContext->m_glBindFramebuffer( GL_READ_FRAMEBUFFER, m_internal );
+				renderContext->m_glReadBuffer( GL_ATTACHMENT_POINT_COLOR0 );
+				std::vector< uint8_t > pixels( size_t( srcExtent.width ) * srcExtent.height * 4u );
+				renderContext->m_glReadPixels( 0, 0
+					, GLsizei( srcExtent.width ), GLsizei( srcExtent.height )
+					, GL_FORMAT_RGBA, GL_UNSIGNED_BYTE, pixels.data() );
+				size_t nonBlackPixels = 0u;
+				for ( size_t i = 0u; i < pixels.size(); i += 4u )
+				{
+					if ( pixels[i] || pixels[i + 1u] || pixels[i + 2u] )
+					{
+						++nonBlackPixels;
+					}
+				}
+				std::cerr << "[Ashes render image] fbo=" << m_internal
+					<< " nonBlackPixels=" << nonBlackPixels
+					<< " error=" << renderContext->m_glGetError() << std::endl;
+				renderContext->m_glBindFramebuffer( GL_READ_FRAMEBUFFER, GLuint( previousReadFramebuffer ) );
+				renderContext->m_glReadBuffer( GlAttachmentPoint( previousReadBuffer ) );
+				++renderTraceCount;
+			}
 		}
+		glLogEmptyCall( renderContext
+			, glFlush );
 
 		auto context = get( m_createInfo.surface )->getContext();
+
+		for ( auto semaphore : waitSemaphores )
+		{
+			get( semaphore )->wait( context, false );
+		}
 
 		if ( context->hasPushDebugGroup() )
 		{
@@ -332,6 +368,33 @@ namespace ashes::gl
 		glLogCall( context
 			, glReadBuffer
 			, GL_ATTACHMENT_POINT_COLOR0 );
+		if ( std::getenv( "ASHES_DEBUG_RENDER" ) )
+		{
+			static uint32_t traceCount = 0u;
+			if ( traceCount < 8u )
+			{
+				auto const status = context->m_glCheckFramebufferStatus( GL_READ_FRAMEBUFFER );
+				std::vector< uint8_t > pixels( size_t( srcExtent.width ) * srcExtent.height * 4u );
+				context->m_glReadPixels( 0, 0
+					, GLsizei( srcExtent.width ), GLsizei( srcExtent.height )
+					, GL_FORMAT_RGBA, GL_UNSIGNED_BYTE, pixels.data() );
+				size_t nonBlackPixels = 0u;
+				for ( size_t i = 0u; i < pixels.size(); i += 4u )
+				{
+					if ( pixels[i] || pixels[i + 1u] || pixels[i + 2u] )
+					{
+						++nonBlackPixels;
+					}
+				}
+				std::cerr << "[Ashes present] fbo=" << m_presentFbo
+					<< " status=" << status
+					<< " image=" << get( m_image )->getInternal()
+					<< " view=" << ( hasTextureViews( m_device ) ? get( m_view )->getInternal() : 0u )
+					<< " nonBlackPixels=" << nonBlackPixels
+					<< " error=" << context->m_glGetError() << std::endl;
+				++traceCount;
+			}
+		}
 		glLogCall( context
 			, glBindFramebuffer
 			, GL_DRAW_FRAMEBUFFER
@@ -345,7 +408,59 @@ namespace ashes::gl
 			, glBindFramebuffer
 			, GL_READ_FRAMEBUFFER
 			, 0 );
+		if ( std::getenv( "ASHES_DEBUG_RENDER" ) )
+		{
+			static uint32_t backTraceCount = 0u;
+			if ( backTraceCount < 8u )
+			{
+				GLint previousReadBuffer = 0;
+				glGetIntegerv( 0x0C02, &previousReadBuffer );
+				context->m_glReadBuffer( GL_ATTACHMENT_POINT_BACK );
+				std::vector< uint8_t > pixels( size_t( dstExtent.width ) * dstExtent.height * 4u );
+				context->m_glReadPixels( 0, 0
+					, GLsizei( dstExtent.width ), GLsizei( dstExtent.height )
+					, GL_FORMAT_RGBA, GL_UNSIGNED_BYTE, pixels.data() );
+				size_t nonBlackPixels = 0u;
+				for ( size_t i = 0u; i < pixels.size(); i += 4u )
+				{
+					if ( pixels[i] || pixels[i + 1u] || pixels[i + 2u] )
+					{
+						++nonBlackPixels;
+					}
+				}
+				std::cerr << "[Ashes back] nonBlackPixels=" << nonBlackPixels
+					<< " error=" << context->m_glGetError() << std::endl;
+				context->m_glReadBuffer( GlAttachmentPoint( previousReadBuffer ) );
+				++backTraceCount;
+			}
+		}
 		context->swapBuffers();
+		if ( std::getenv( "ASHES_DEBUG_RENDER" ) )
+		{
+			static uint32_t frontTraceCount = 0u;
+			if ( frontTraceCount < 8u )
+			{
+				GLint previousReadBuffer = 0;
+				glGetIntegerv( 0x0C02, &previousReadBuffer );
+				context->m_glReadBuffer( GL_ATTACHMENT_POINT_FRONT );
+				std::vector< uint8_t > pixels( size_t( dstExtent.width ) * dstExtent.height * 4u );
+				context->m_glReadPixels( 0, 0
+					, GLsizei( dstExtent.width ), GLsizei( dstExtent.height )
+					, GL_FORMAT_RGBA, GL_UNSIGNED_BYTE, pixels.data() );
+				size_t nonBlackPixels = 0u;
+				for ( size_t i = 0u; i < pixels.size(); i += 4u )
+				{
+					if ( pixels[i] || pixels[i + 1u] || pixels[i + 2u] )
+					{
+						++nonBlackPixels;
+					}
+				}
+				std::cerr << "[Ashes front] nonBlackPixels=" << nonBlackPixels
+					<< " error=" << context->m_glGetError() << std::endl;
+				context->m_glReadBuffer( GlAttachmentPoint( previousReadBuffer ) );
+				++frontTraceCount;
+			}
+		}
 
 		if ( context->hasPushDebugGroup() )
 		{

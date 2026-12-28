@@ -288,6 +288,15 @@ namespace ashes::gl
 		assert( isEnabled() );
 		ctxt::allocateBuffer( context, result, target, size, flags );
 		GLint realSize = getBufferSize( context, target, result );
+		if ( std::getenv( "ASHES_DEBUG_TEXSUB" ) )
+		{
+			std::cerr << "[Ashes createBuffer] name=" << result
+				<< " target=" << uint32_t( target )
+				<< " size=" << realSize
+				<< " isBuffer=" << int( m_glIsBuffer( result ) )
+				<< " context=" << static_cast< void const * >( this )
+				<< " err=" << glGetError() << std::endl;
+		}
 		assert( isEnabled() );
 		assert( realSize >= size );
 		m_buffers.push_back( { result, target, GLsizeiptr( realSize ), flags } );

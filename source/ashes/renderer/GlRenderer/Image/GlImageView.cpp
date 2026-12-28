@@ -76,6 +76,21 @@ namespace ashes::gl
 				, m_internal );
 			m_pixelFormat.applySwizzle( context, GlTextureType( m_glviewType ) );
 
+			if ( image->getSamples() == VK_SAMPLE_COUNT_1_BIT
+				&& ( isSIntFormat( m_createInfo.format ) || isUIntFormat( m_createInfo.format ) ) )
+			{
+				glLogCall( context
+					, glTexParameteri
+					, GlTextureType( m_glviewType )
+					, GL_SAMPLER_PARAMETER_MIN_FILTER
+					, GLint( GL_FILTER_NEAREST ) );
+				glLogCall( context
+					, glTexParameteri
+					, GlTextureType( m_glviewType )
+					, GL_SAMPLER_PARAMETER_MAG_FILTER
+					, GLint( GL_FILTER_NEAREST ) );
+			}
+
 			int minLevel = 0;
 			glLogCall( context
 				, glGetTexParameteriv

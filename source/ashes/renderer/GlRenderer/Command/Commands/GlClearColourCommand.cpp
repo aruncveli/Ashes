@@ -29,18 +29,43 @@ namespace ashes::gl
 			{
 				if ( range.levelCount == RemainingArrayLayers )
 				{
-					range.levelCount = ashes::getMaxMipCount( get( image )->getDimensions() );
+					range.levelCount = get( image )->getMipLevels() - range.baseMipLevel;
 				}
 
 				if ( range.layerCount == RemainingArrayLayers )
 				{
-					range.layerCount = get( device )->getLimits().maxImageArrayLayers;
+					range.layerCount = get( image )->getArrayLayers() - range.baseArrayLayer;
 				}
 
 				for ( uint32_t level = range.baseMipLevel;
 					level < range.baseMipLevel + range.levelCount;
 					++level )
 				{
+					if ( range.baseArrayLayer != 0u || range.layerCount != get( image )->getArrayLayers() )
+					{
+						auto extent = getSubresourceDimensions( get( image )->getDimensions(), level );
+						VkOffset3D offset{};
+						if ( get( image )->getType() == VK_IMAGE_TYPE_1D )
+						{
+							offset.y = int32_t( range.baseArrayLayer );
+							extent.height = range.layerCount;
+							extent.depth = 1u;
+						}
+						else
+						{
+							offset.z = int32_t( range.baseArrayLayer );
+							extent.depth = range.layerCount;
+						}
+						auto type = isUIntFormat( get( image )->getFormatVk() )
+							? GL_TYPE_UI32
+							: isSIntFormat( get( image )->getFormatVk() )
+								? GL_TYPE_I32
+								: GL_TYPE_F32;
+						list.push_back( makeCmd< OpType::eClearTexSubColor >( get( image )->getInternal()
+							, level, offset, extent, get( image )->getUnpackFormat(), type, value ) );
+						continue;
+					}
+
 					if ( isUIntFormat( get( image )->getFormatVk() ) )
 					{
 						list.push_back( makeCmd< OpType::eClearTexColorUI >( get( image )->getInternal()

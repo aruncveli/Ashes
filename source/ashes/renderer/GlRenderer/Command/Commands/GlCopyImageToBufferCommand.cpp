@@ -33,6 +33,8 @@ namespace ashes::gl
 			list.push_back( makeCmd< OpType::eBindBuffer >( GL_BUFFER_TARGET_PIXEL_PACK
 				, dst ) );
 			stack.applyPackAlign( list, 1 );
+			list.push_back( makeCmd< OpType::ePixelStore >( GL_PACK_ALIGNMENT, 1 ) );
+			list.push_back( makeCmd< OpType::ePixelStore >( GL_PACK_ROW_LENGTH, int32_t( copyInfo.bufferRowLength ) ) );
 			list.push_back( makeCmd< OpType::eBindSrcFramebuffer >( GL_READ_FRAMEBUFFER ) );
 			srcAttach.bindRead( stack
 				, copyInfo.imageSubresource.mipLevel
@@ -43,7 +45,9 @@ namespace ashes::gl
 				, copyInfo.imageExtent.width
 				, copyInfo.imageExtent.height
 				, get( src )->getPackFormat()
-				, get( src )->getPackType() ) );
+				, get( src )->getPackType()
+				, intptr_t( copyInfo.bufferOffset ) ) );
+			list.push_back( makeCmd< OpType::ePixelStore >( GL_PACK_ROW_LENGTH, 0 ) );
 			list.push_back( makeCmd< OpType::eBindFramebuffer >( GL_READ_FRAMEBUFFER
 				, nullptr ) );
 			list.push_back( makeCmd< OpType::eBindBuffer >( GL_BUFFER_TARGET_PIXEL_PACK
@@ -209,11 +213,11 @@ namespace ashes::gl
 			auto dstRowWidth = ( copyInfo.bufferRowLength == 0 || copyInfo.bufferRowLength == copyInfo.imageExtent.width )
 				? copyInfo.imageExtent.width
 				: copyInfo.bufferRowLength;
-			auto rowCount = ( copyInfo.bufferImageHeight == 0 || copyInfo.bufferImageHeight == copyInfo.imageExtent.height )
+			auto imageRows = ( copyInfo.bufferImageHeight == 0 || copyInfo.bufferImageHeight == copyInfo.imageExtent.height )
 				? copyInfo.imageExtent.height
 				: copyInfo.bufferImageHeight;
 			auto dstRowSize = dstRowWidth * getMinimalSize( get( src )->getFormatVk() );
-			auto dstMipLayerSize = dstRowSize * rowCount;
+			auto dstMipLayerSize = dstRowSize * imageRows;
 			auto layerCount = std::max( copyInfo.imageSubresource.layerCount
 				, copyInfo.imageExtent.depth );
 
@@ -224,10 +228,11 @@ namespace ashes::gl
 
 			for ( uint32_t layer = 0u; layer < layerCount; ++layer )
 			{
-				auto srcRowOffset = srcBufferOffset + ( srcPixelSize * copyInfo.imageOffset.x );
+				auto srcRowOffset = srcBufferOffset + ( srcPixelSize * copyInfo.imageOffset.x )
+					+ srcRowSize * copyInfo.imageOffset.y;
 				auto dstRowOffset = dstBufferOffset;
 
-				for ( uint32_t row = 0u; row < rowCount; ++row )
+				for ( uint32_t row = 0u; row < mipExtent.height; ++row )
 				{
 					list.push_back( makeCmd< OpType::eCopyBufferSubData >( GL_BUFFER_TARGET_COPY_READ
 						, GL_BUFFER_TARGET_COPY_WRITE
@@ -309,6 +314,35 @@ namespace ashes::gl
 					, srcBufferOffset
 					, mipLayerSize
 					, list );
+			}
+		}
+
+		if ( dst.isMapped() && !isCompressedFormat( get( src )->getFormatVk() ) )
+		{
+			auto pixelSize = VkDeviceSize( getMinimalSize( get( src )->getFormatVk() ) );
+			auto rowSize = VkDeviceSize( copyInfo.imageExtent.width ) * pixelSize;
+			auto rowStride = VkDeviceSize( copyInfo.bufferRowLength
+				? copyInfo.bufferRowLength : copyInfo.imageExtent.width ) * pixelSize;
+			auto imageStride = rowStride * ( copyInfo.bufferImageHeight
+				? copyInfo.bufferImageHeight : copyInfo.imageExtent.height );
+
+			if ( rowStride == rowSize && imageStride == rowSize * copyInfo.imageExtent.height )
+			{
+				list.push_back( makeCmd< OpType::eDownloadMemory >( dst.getParent()
+					, copyInfo.bufferOffset
+					, imageStride * layerCount ) );
+			}
+			else
+			{
+				for ( uint32_t layer = 0u; layer < layerCount; ++layer )
+				{
+					for ( uint32_t row = 0u; row < copyInfo.imageExtent.height; ++row )
+					{
+						list.push_back( makeCmd< OpType::eDownloadMemory >( dst.getParent()
+							, copyInfo.bufferOffset + imageStride * layer + rowStride * row
+							, rowSize ) );
+					}
+				}
 			}
 		}
 	}

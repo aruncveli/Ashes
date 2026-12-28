@@ -20,6 +20,7 @@ See LICENSE file in root folder.
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <stdexcept>
@@ -893,8 +894,8 @@ namespace ashes::gl
 		m_glFeatures.has420PackExtensions = find( ARB_shading_language_420pack );
 		m_glFeatures.hasCopyImage = find( ARB_copy_image );
 		m_glFeatures.hasProgramPipelines = false;// find( ARB_separate_shader_objects );
-		m_glFeatures.hasTextureStorage = VK_FALSE; // Disabled: glTexStorage2D silently fails on NVIDIA 390 (verify shows 0x0 dimensions)
-		m_glFeatures.hasTextureViews = VK_FALSE; // Disabled: glTextureView causes FRAMEBUFFER_INCOMPLETE_ATTACHMENT on NVIDIA 390
+		m_glFeatures.hasTextureStorage = VK_FALSE; // Disabled pending broader validation.
+		m_glFeatures.hasTextureViews = VK_FALSE; // Requires texture storage.
 		m_glFeatures.hasViewportArrays = find( ARB_viewport_array );
 		m_glFeatures.hasProgramInterfaceQuery = find( ARB_program_interface_query );
 
@@ -988,7 +989,9 @@ namespace ashes::gl
 			, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE - 1 );
 		std::memset( m_properties.pipelineCacheUUID, 0u, sizeof( m_properties.pipelineCacheUUID ) );
 		m_properties.vendorID = physdev::doGetVendorID( reinterpret_cast< char const * >( context->glGetString( GL_INFO_VENDOR ) ) );
-		m_properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+		m_properties.deviceType = std::getenv( "ASHES_TEST_CPU_DEVICE" )
+			? VK_PHYSICAL_DEVICE_TYPE_CPU
+			: VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
 		m_properties.driverVersion = 0;
 		uint32_t shaderStages = 3;
 

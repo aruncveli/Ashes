@@ -464,6 +464,7 @@ namespace ashes::gl
 					, bindingPoint
 					, m_cmdList );
 				buildUnbindComputePipelineCommand( *m_state.stack
+					, m_device
 					, m_cmdAfterSubmit );
 			}
 			else
