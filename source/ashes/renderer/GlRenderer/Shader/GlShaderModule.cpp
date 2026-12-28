@@ -9,8 +9,6 @@ See LICENSE file in root folder.
 #include "Core/GlInstance.hpp"
 #include "Miscellaneous/GlValidator.hpp"
 
-#include <cstdlib>
-#include <iostream>
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Walloc-zero"
@@ -1386,17 +1384,6 @@ namespace ashes::gl
 		auto shader = glLogNonVoidCall( context
 			, glCreateShader
 			, getShaderStage( state.stage ) );
-		static uint32_t debugShaderCount = 0u;
-		if ( std::getenv( "ASHES_DEBUG_RENDER" )
-			&& ( debugShaderCount < 24u || shader == 52u || shader == 53u || shader == 67u || shader == 68u ) )
-		{
-			std::cerr << "[Ashes shader source begin] id=" << shader
-				<< " stage=" << uint32_t( state.stage ) << std::endl
-				<< m_source
-				<< "[Ashes shader source end] id=" << shader << std::endl;
-			++debugShaderCount;
-		}
-
 		if ( m_source.find( "samplerCubeArray" ) != std::string::npos )
 		{
 			std::regex regex{ R"(#version[ ]*\d*)" };

@@ -20,7 +20,6 @@ See LICENSE file in root folder.
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <stdexcept>
@@ -989,9 +988,7 @@ namespace ashes::gl
 			, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE - 1 );
 		std::memset( m_properties.pipelineCacheUUID, 0u, sizeof( m_properties.pipelineCacheUUID ) );
 		m_properties.vendorID = physdev::doGetVendorID( reinterpret_cast< char const * >( context->glGetString( GL_INFO_VENDOR ) ) );
-		m_properties.deviceType = std::getenv( "ASHES_TEST_CPU_DEVICE" )
-			? VK_PHYSICAL_DEVICE_TYPE_CPU
-			: VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+		m_properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
 		m_properties.driverVersion = 0;
 		uint32_t shaderStages = 3;
 

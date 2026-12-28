@@ -47,9 +47,6 @@ See LICENSE file in root folder.
 
 #include "ashesgl_api.hpp"
 
-#include <cstdlib>
-#include <iostream>
-
 namespace ashes::gl
 {
 	namespace queue
@@ -522,18 +519,6 @@ namespace ashes::gl
 
 			for ( auto & value : values )
 			{
-				if ( std::getenv( "ASHES_DEBUG_RENDER" ) )
-				{
-					static uint32_t submitTraceCount = 0u;
-					if ( submitTraceCount < 64u )
-					{
-						std::cerr << "[Ashes submit] waits=" << value.waitSemaphoreCount
-							<< " signals=" << value.signalSemaphoreCount
-							<< " commandBuffers=" << value.commandBufferCount << std::endl;
-						++submitTraceCount;
-					}
-				}
-
 				for ( auto semaphore : makeArrayView( value.pWaitSemaphores, value.waitSemaphoreCount ) )
 				{
 					get( semaphore )->wait( context );
@@ -577,17 +562,6 @@ namespace ashes::gl
 	{
 		try
 		{
-			if ( std::getenv( "ASHES_DEBUG_RENDER" ) )
-			{
-				static uint32_t presentTraceCount = 0u;
-				if ( presentTraceCount < 8u )
-				{
-					std::cerr << "[Ashes queue present] waits=" << presentInfo.waitSemaphoreCount
-						<< " swapchains=" << presentInfo.swapchainCount << std::endl;
-					++presentTraceCount;
-				}
-			}
-
 			auto context = get( m_device )->getContext();
 			auto waitSemaphores = makeArrayView( presentInfo.pWaitSemaphores, presentInfo.waitSemaphoreCount );
 

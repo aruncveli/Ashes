@@ -10,8 +10,6 @@ See LICENSE file in root folder.
 
 #include "ashesgl_api.hpp"
 
-#include <cstdlib>
-#include <iostream>
 
 namespace ashes::gl
 {
@@ -308,15 +306,6 @@ namespace ashes::gl
 	{
 		auto programObject = glLogNonVoidEmptyCall( context
 			, glCreateProgram );
-		if ( std::getenv( "ASHES_DEBUG_RENDER" ) )
-		{
-			std::cerr << "[Ashes program] id=" << programObject << " shaders=";
-			for ( auto const & desc : descs )
-			{
-				std::cerr << " " << desc.program;
-			}
-			std::cerr << std::endl;
-		}
 		bool isGlsl = true;
 
 		for ( auto & desc : descs )
